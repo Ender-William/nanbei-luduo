@@ -1,0 +1,27 @@
+node_modules/
+dist/
+*.tgz
+.codex/
+.venv/
+__pycache__/
+*.pyc
+.runtime/
+.env
+
+# Downloaded map packages and generated geographic data
+*.osm
+*.osm.*
+*.pbf
+*.mvt
+*.mvt.*
+*.mbtiles
+*.pmtiles
+*.mwm
+*.mwm.*
+*.obf
+*.gpkg
+*.zip
+*.sqlite
+*.sqlite3
+*.sqlite-*
+tiles/
