@@ -1,0 +1,20 @@
+{
+  "name": "nanbei-luduo-map-data",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only offline OSM vector tile and search service",
+  "scripts": {
+    "test": "npm run check:raster-boundary && node --test test/*.test.mjs && node scripts/run-python-tests.mjs",
+    "check:raster-boundary": "node scripts/raster-boundary.mjs",
+    "bench:service": "node scripts/perf-baseline.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@mapbox/vector-tile": "^3.0.0",
+    "pbf": "^5.1.2"
+  },
+  "devDependencies": {
+    "vt-pbf": "^3.1.3"
+  }
+}
