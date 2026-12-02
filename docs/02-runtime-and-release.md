@@ -1,0 +1,104 @@
+# 运行、更新与发布
+
+## SDK 及其消费方式
+
+SDK 包名为 `nanbei-luduo-map-sdk`，保留迁入时的版本号 0.1.0。开发使用 Node 24.12+。构建生成 dist/index.js、dist/types 和 dist/assets 中的两个 Worker。npm 的 files 白名单、exports 和 prepack 定义发布边界。Worker 位置相对于模块 URL 解析，部署到子路径时保留 dist 目录结构。浏览器需要 WebGL2，使用内容安全策略的宿主需允许加载部署的 Worker、字体、SVG 及图标解码使用的 blob 图像。
+
+`MapDataClient(baseUrl, fetchImpl?)` 负责目录、地点搜索和坐标要素详情。把 `client.mapOptions()` 传给 `VectorMap`，或直接传 `canvas` 和 `baseUrl`。SDK 自行发现全部已安装数据，按当前视口、缩放层级和包范围请求瓦片。相邻包可以同时显示，重叠时较小覆盖范围优先，源层级不足时可放大显示。未覆盖的部分在画布上重复显示 `No Data`。图案随地图平移，目录确认有覆盖的区域在等待瓦片时保留底色。固定缩放平移时，已排好的文字、道路名称和图标跟随地理位置移动，仍可见的标注保留碰撞位置，新进入布局的符号短暂淡入。`onStatus.coverage` 的值为 `loading`、`covered`、`none`、`error` 或 `overlay`，`visibleTiles` 统计当前视口已载入的瓦片。注入的 fetch 同时用于瓦片、字形清单、字体与图标。token 续期由宿主在请求时处理。宿主还可以使用 `interactive: false`、`setView` 和 `onViewChange` 对接已有相机。独立 Demo 使用 SDK 自身的拖动、缩放和拾取。
+
+| 图层用途 | SDK 方法 |
+| --- | --- |
+| 点与聚类 | setPointOverlayGroup、clearPointOverlayGroup、hitTestPointOverlay |
+| 路线及节点 | setNetworkOverlayGroup |
+| GeoJSON 面 | setGeoFillGroup |
+| 热力、高亮 | setHeatmap、setSearchHighlights |
+| 底图与视口 | refreshCatalog、onCatalogChange、setView、onViewChange、onFeatureClick、pick |
+| 生命周期 | 构造时传入 canvas，组件卸载时调用 destroy |
+
+在有组织自己的 npm registry 的环境中，可以直接使用 npm pack 生成的 tarball。推送版号、包名所有权、registry 凭据及公开可见性由发布者管理。仓库的 CI 执行构建、打包和隔离安装；发布由维护者另行操作。
+
+Demo 支持坐标链接 `/#map=缩放/纬度/经度`。例如 `/#map=16/43.7305/7.420` 定位到摩纳哥街区；`/#map=14/43.658/6.904` 位于本次法国沿海包的西侧边缘。将视野往西移可以观察无覆盖区域的平铺效果。本机预览安装了法国包 `FR_PACA` 和摩纳哥包 `MC`。为消除原始提取范围造成的接缝，摩纳哥演示版 `mc-coast-1` 使用与法国包同源的滨海阿尔卑斯 OSM 数据，按原摩纳哥包范围单独构建。原版 `mc-offline-1` 在管理服务的本地版本历史中可回滚。
+
+## 读取 API
+
+基础地址默认为 `http://127.0.0.1:8081`。浏览器通常经宿主同源代理访问 /v1。直接运行 `node services/map-data/server.mjs`，未设置 MAP_DATA_ROOT 时返回固定开发样例。目录变量一经设置即使用文件模式，空目录返回空数组。生产镜像设置 MAP_DATA_ROOT=/data。services/docker-compose.yml 提供供同网络应用引用的内部只读服务，地图包位于 mapdata 卷。
+
+| 方法及路径 | 功能 |
+| --- | --- |
+| GET /healthz、GET /v1/catalog | 运行状态和已安装 manifests；目录 JSON 为 `{packages: [...]}`，可按 `bbox=西,南,东,北` 和 `z` 查询视口相交的包，未覆盖时数组为空 |
+| GET /v1/packages/{region}/manifest | 区域范围、源层级、包版本、样式和署名 |
+| GET /v1/packages/{region}/tiles/{style}/{z}/{x}/{y}.mvt?v=版本 | XYZ 矢量瓦片，支持 ETag、304 与版本冲突 409；源层级内的稀疏空瓦片返回合法 MVT |
+| POST /v1/search | 跨已安装区域检索，可传 q、category、limit、bbox、lon、lat、sort。按距离排序时传当前位置 |
+| POST /v1/feature | 按 lon、lat、z 查询要素，可传 tolerance。服务自动匹配覆盖包及源层级，未覆盖时 region_code 与 feature 均为 null |
+| GET /v1/fonts/manifest.json、GET /v1/fonts/{file}、GET /v1/sprite/{style}.svg | 本地字体及符号资源 |
+
+检索与要素详情也支持 GET。旧调用迁移时，移除检索的 region 参数，将要素详情地址改为 `/v1/feature`。目录中的包标识用于寻址具体的瓦片资源。页面优先使用 POST。一般检索通过区域包的 SQLite FTS5/RTree 索引执行，旧包支持 search.json。浏览器内存内的小型自定义地点集合也可使用 SDK 的 LocalSearchClient。
+
+## 启用更新
+
+完成根 README 的 npm 安装步骤后，在仓库根目录打开三个 PowerShell 终端。读取服务与管理服务应使用同一个 MAP_DATA_ROOT **绝对路径**。Demo 通过 HTTP 访问服务。
+
+```powershell
+# 读取服务
+$env:MAP_DATA_ROOT = Join-Path (Get-Location) '.runtime/mapdata'
+node services/map-data/server.mjs
+```
+
+```powershell
+# 管理服务；独立的 SQLite 状态库和审计日志
+$env:MAP_DATA_ROOT = Join-Path (Get-Location) '.runtime/mapdata'
+$env:MAP_STATE_ROOT = Join-Path (Get-Location) '.runtime/manager'
+$env:MAP_ADMIN_TOKEN = Read-Host '输入本次部署的管理令牌' -MaskInput
+uv run --locked --directory services/map-manager python -m luduo_manager
+```
+
+```powershell
+# Demo；管理令牌在需要更新时由操作者输入到页面
+$env:MAP_MANAGER_URL = 'http://127.0.0.1:8082'
+npm start --prefix apps/demo
+```
+
+管理端点使用 `Authorization: Bearer <令牌>`。每个包目录运行一个管理进程。读取服务只读挂载。Demo 只绑定回环地址；用于其他项目时，将内部服务置于项目自己的鉴权网关后。读者检索不需要持有管理令牌。
+
+| 管理端点前缀 /manage/map | 方法与用途 |
+| --- | --- |
+| /vector-packages | GET 已安装详情；POST multipart 文件字段 file，可选 region。校验成功返回 201 |
+| /vector-packages/{region}、/vector-package-rollback/{region} | DELETE 移除；POST 恢复前一版 |
+| /vector-package-source | GET/PUT 成品 ZIP 来源。启用时填写带 {region_code} 或 {region_name} 的模板，可带 {version} |
+| /vector-package-updates/check、/vector-package-updates、/vector-package-update-policy | POST 检查远端指纹；GET 最近结果；GET/PUT 定时检查策略。首次检查建立基线 |
+| /vector-package-pulls | POST 传 region_code、region_name，可选 version、expected_checksum、scheduled_at；返回 202 和任务 ID。GET 查看队列、进度及结果 |
+| /vector-package-pulls/{id}/pause、resume、retry | POST 暂停、恢复、重试成品包传输；下载分片和任务状态保存在本地 |
+| /vector-package-builds、/vector-package-builds/{id} | POST 提交 PBF 构建，GET 列表或单任务；支持批次及并发设置。PBF 来源与成品 ZIP 模板独立配置 |
+
+Linux x86_64 构建机可使用 `bash tools/osm-builder/install.sh` 准备 Java、Planetiler、Node 及辅助数据，按脚本输出设置 MAP_BUILDER_ROOT，再启动管理服务。直接使用已准备好的 ZIP 无需这些工具。服务器构建使用 --no-addresses，CLI 的额外地址提取需要安装 services/map-data/requirements-build.txt。单个 PBF 任务受理及终态持久化；进程重启后，未完成的任务标记中断，可核对版本再重新提交。批次汇总保存在本次进程内。
+
+### 版本交接
+
+平铺旧包保持可读。首次安装可以直接使用区域目录。替换时完整校验暂存包，再把瓦片及索引放入不可变版本目录，通过原子替换区域下的 .active.json 发布。读取请求沿同一份 manifest 解析瓦片和索引。SDK 收到旧版本 409 时自动刷新目录。宿主从管理接口完成更新后可调用 `map.refreshCatalog()`，相机位置保持不变。每次内容变化使用新的 package_version。回滚和恢复所需的旧版本与归档留在磁盘；备份时保留整个地图根目录和管理状态目录。
+
+### 离线演练
+
+可以生成含真实 FTS5 索引的两个小型**合成**区域包。以下示例只写入 .runtime，适合验证界面与接口。
+
+```powershell
+node tests/fixtures/make-region.mjs .runtime/sample-A DEMO A
+node tests/fixtures/make-region.mjs .runtime/sample-B DEMO B
+Compress-Archive -Path .runtime/sample-A/* -DestinationPath .runtime/A.zip
+Compress-Archive -Path .runtime/sample-B/* -DestinationPath .runtime/B.zip
+```
+
+在 Demo 的“地图更新”面板输入管理令牌并安装 A.zip，搜索 Park。安装 B.zip 后，页面确认当前版本为 B，搜索结果随之更新。点击“回滚上次导入”后再次搜索，可看到 A 的结果。
+
+## 本地验收
+
+```sh
+npm test --prefix packages/map-sdk
+npm run test:package --prefix packages/map-sdk
+npm test --prefix services/map-data
+uv run --locked --directory services/map-manager python -m unittest discover -s tests
+uv run --locked --project services/map-manager python tests/update_smoke.py
+uv run --with playwright python -m playwright install chromium
+uv run --with playwright python tests/browser_smoke.py
+```
+
+浏览器验证可通过 CHROME_PATH 选择已安装的 Chromium 浏览器。验收涵盖双区域真实 HTTP 瓦片请求、字体、图标、Worker、图层及查询。跨进程更新验证包含鉴权、真实 SQLite 索引保持打开时换版、无效 ZIP、过期瓦片 409、回滚、HTTP HEAD 检查和带校验和的队列下载。首次本地实包验收使用摩纳哥 PBF，离线生成 246 张 MVT 与 1,374 条索引记录，随后用管理 API 导入 ZIP，并在浏览器检索并定位 Casino。Linux 构建机部署与生产切换仍需在对应环境验收。

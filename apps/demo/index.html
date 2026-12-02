@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>南北路多 · 离线地图</title><link rel="stylesheet" href="/demo.css"></head>
+<body><aside><header><span aria-hidden="true">⌖</span><h1>南北路多</h1></header>
+<form id="search"><label for="query">地点检索</label><div><input id="query" required placeholder="地名或地址"><button>搜索</button></div></form>
+<ul id="results"></ul>
+<fieldset><legend>演示图层</legend><label><input type="checkbox" id="points" checked> 区域中心</label>
+<label><input type="checkbox" id="areas"> 区域范围</label><label><input type="checkbox" id="lines"> 区域连线</label>
+<label><input type="checkbox" id="heat"> 中心热力</label></fieldset>
+<label for="theme">地图配色</label><select id="theme"><option value="light">浅色</option><option value="dark">深色</option></select>
+<details id="management" hidden><summary>地图更新</summary>
+<label for="token">管理令牌</label><input type="password" id="token" autocomplete="off">
+<label for="zip">区域包 ZIP</label><input type="file" id="zip" accept=".zip">
+<button id="install">安装或更新</button> <button id="rollback" disabled>回滚上次导入</button></details>
+<p id="message" role="status"></p></aside>
+<main><canvas id="map" aria-label="可交互矢量地图"></canvas><footer><span id="view"></span><span id="loading" role="status"></span><span id="attribution"></span></footer></main>
+<script type="importmap">{"imports":{"nanbei-luduo-map-sdk":"/sdk/index.js"}}</script><script type="module" src="/demo.js"></script></body></html>
