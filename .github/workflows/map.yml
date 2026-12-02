@@ -1,0 +1,28 @@
+name: Map contracts
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  release-and-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v5
+      - run: npm ci --prefix packages/map-sdk
+      - run: npm test --prefix packages/map-sdk
+      - run: npm run test:package --prefix packages/map-sdk
+      - run: npm ci --prefix services/map-data
+      - run: npm test --prefix services/map-data
+      - run: uv sync --locked --project services/map-manager
+      - run: uv run --locked python -m unittest discover -s tests
+        working-directory: services/map-manager
+      - run: uv run --locked --project services/map-manager python tests/update_smoke.py
+      - run: npm ci --install-links --prefix apps/demo
+      - run: uv run --with playwright python -m playwright install --with-deps chromium
+      - run: uv run --with playwright python tests/browser_smoke.py
