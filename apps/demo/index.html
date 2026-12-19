@@ -1,16 +1,181 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>南北路多 · 离线地图</title><link rel="stylesheet" href="/demo.css"></head>
-<body><aside><header><span aria-hidden="true">⌖</span><h1>南北路多</h1></header>
-<form id="search"><label for="query">地点检索</label><div><input id="query" required placeholder="地名或地址"><button>搜索</button></div></form>
-<ul id="results"></ul>
-<fieldset><legend>演示图层</legend><label><input type="checkbox" id="points" checked> 区域中心</label>
-<label><input type="checkbox" id="areas"> 区域范围</label><label><input type="checkbox" id="lines"> 区域连线</label>
-<label><input type="checkbox" id="heat"> 中心热力</label></fieldset>
-<label for="theme">地图配色</label><select id="theme"><option value="light">浅色</option><option value="dark">深色</option></select>
-<details id="management" hidden><summary>地图更新</summary>
-<label for="token">管理令牌</label><input type="password" id="token" autocomplete="off">
-<label for="zip">区域包 ZIP</label><input type="file" id="zip" accept=".zip">
-<button id="install">安装或更新</button> <button id="rollback" disabled>回滚上次导入</button></details>
-<p id="message" role="status"></p></aside>
-<main><canvas id="map" aria-label="可交互矢量地图"></canvas><footer><span id="view"></span><span id="loading" role="status"></span><span id="attribution"></span></footer></main>
-<script type="importmap">{"imports":{"nanbei-luduo-map-sdk":"/sdk/index.js"}}</script><script type="module" src="/demo.js"></script></body></html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#087664">
+  <title>南北路多 · 离线地图 SDK</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/demo.css">
+  <script type="importmap">{"imports":{"nanbei-luduo-map-sdk":"/sdk/index.js"}}</script>
+  <script type="module" src="/demo.js"></script>
+</head>
+<body>
+  <main aria-label="离线地图">
+    <canvas id="map" aria-label="可交互矢量地图" aria-describedby="keyboard-help"></canvas>
+    <p id="keyboard-help" class="visually-hidden">使用方向键平移，加减键缩放。双击地图放大，按住 Shift 双击缩小。</p>
+    <nav id="tools" aria-label="地图操作">
+      <div class="control compass">
+        <button id="north" title="恢复正北朝上" aria-label="恢复正北朝上">
+          <svg id="needle" viewBox="0 0 32 32" aria-hidden="true">
+            <path fill="#dd5746" d="M16 1 23 18 16 15 9 18Z"/>
+            <path fill="currentColor" d="M16 31 9 18 16 15 23 18Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="control zoom">
+        <button id="zoom-in" title="放大" aria-label="放大"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+        <button id="zoom-out" title="缩小" aria-label="缩小"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      </div>
+      <div class="control">
+        <button id="extent" title="查看完整覆盖范围" aria-label="查看完整覆盖范围">
+          <svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button id="copy" title="复制当前视图链接" aria-label="复制当前视图链接">
+          <svg viewBox="0 0 24 24"><path d="M9 15l6-6m-4-3 2-2a5 5 0 0 1 7 7l-3 3m-4 4-2 2a5 5 0 0 1-7-7l3-3"/></svg>
+        </button>
+      </div>
+    </nav>
+    <div id="place" class="control" hidden>
+      <div><strong id="place-name"></strong><p id="place-description"></p></div>
+      <button id="close-place" type="button" aria-label="关闭地点信息">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg>
+      </button>
+    </div>
+    <div id="scale" aria-label="地图比例尺"></div>
+  </main>
+  <footer>
+    <div id="readout">
+      <span id="coordinates"></span><span id="view"></span>
+      <span id="loading" role="status">正在读取地图</span>
+    </div>
+    <div id="credits" hidden>
+      <span id="attribution"></span>
+      <details id="extra-credits" hidden>
+        <summary aria-label="查看完整数据署名">数据来源</summary>
+        <p id="credit-details" tabindex="0" aria-label="完整数据署名"></p>
+      </details>
+    </div>
+  </footer>
+  <aside class="control" id="panel" aria-label="地图设置">
+    <header>
+      <svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="12" fill="#087966"/>
+        <path d="m6 12 9-4 10 4 9-4v20l-9 4-10-4-9 4Z" fill="#b8ecce"/>
+        <path d="m15 8 10 4v20l-10-4Z" fill="#52b59a"/>
+        <path d="M10 25c5-14 12 7 20-10" stroke="white" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        <circle cx="29.7" cy="14.7" r="3.5" fill="#ffba4a" stroke="#087966" stroke-width="1.2"/>
+      </svg>
+      <h1>南北路多</h1>
+      <span class="tag">SDK 演示</span>
+      <button id="panel-toggle" aria-controls="settings" aria-expanded="true" aria-label="收起图层" title="收起图层">
+        <svg viewBox="0 0 24 24"><path d="m4 12 8 4 8-4m-16 5 8 4 8-4M3 7l9 4 9-4-9-4Z"/></svg>
+      </button>
+    </header>
+    <form id="search" role="search">
+      <label for="query" class="visually-hidden">地点检索</label>
+      <div class="search-bar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+        <input id="query" type="search" placeholder="搜索地点或地址" autocomplete="off" maxlength="120" required>
+        <button type="submit" class="primary">搜索</button>
+      </div>
+      <div class="result-summary">
+        <p id="search-state" role="status"></p>
+        <label id="order-control" hidden><input id="nearby" type="checkbox">按距离排序</label>
+      </div>
+      <ul id="results" aria-label="检索结果"></ul>
+    </form>
+    <div id="settings">
+      <section class="styles">
+        <div class="section-heading">
+          <h2 id="styles-title">地图模式</h2>
+          <label class="theme-picker">
+            <span class="visually-hidden">地图配色</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></svg>
+            <select id="theme"><option value="light">浅色</option><option value="dark">深色</option></select>
+          </label>
+        </div>
+        <div id="style-profile" role="radiogroup" aria-labelledby="styles-title">
+          <label>
+            <input type="radio" name="profile" value="default" checked>
+            <svg class="sample" viewBox="0 0 86 46" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <rect width="86" height="46" fill="#e9e4d7"/>
+              <path fill="#b7d796" d="M0 0h28l13 9-14 14-27-3Z"/>
+              <path fill="#8ed6e0" d="M47 46Q43 24 62 28T77 0H87v46"/>
+              <path d="M-4 40 45 16 56-4M5-5l41 56M-4 22 20 29l12 19M35 10l29 11M1 8l25-9" stroke="#fff" stroke-width="3"/>
+              <path d="M-3 34C20 38 18 12 48 12S72 3 78-5" stroke="#f4ac51" stroke-width="3"/>
+            </svg>
+            <span>默认</span>
+          </label>
+          <label>
+            <input type="radio" name="profile" value="vehicle">
+            <svg class="sample" viewBox="0 0 86 46" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <rect width="86" height="46" fill="#e8e6df"/>
+              <path fill="#c3dca4" d="m-2 1 14-4 8 19L-3 28M86 29 62 42l6 6h18"/>
+              <path d="M0 14 86 37M1 32 86 5M7-2l22 48M43-5l-4 50M65-3l17 49" stroke="white" stroke-width="3"/>
+              <path d="M47-8C63 28 10 39 28 54M-5 39C15 32 34 18 57 19S74 21 95 10" stroke="#fff" stroke-width="8"/>
+              <path d="M47-8C63 28 10 39 28 54" stroke="#f4ad3e" stroke-width="5"/>
+              <path d="M-5 39C15 32 34 18 57 19S74 21 95 10" stroke="#ef8756" stroke-width="4"/>
+            </svg>
+            <span>驾车</span>
+          </label>
+          <label>
+            <input type="radio" name="profile" value="outdoors">
+            <svg class="sample" viewBox="0 0 86 46" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <rect width="86" height="46" fill="#c1dba6"/>
+              <path fill="#92bd83" d="M-8 4Q21 34 36 13T88 6v-9H0M30 48q27-29 63-18v20"/>
+              <path d="M-2 33Q24 9 51 36T89 21M-5 39Q24 15 49 40T92 26M6-2Q33 20 47 8T82 6M16-3Q34 12 44 5T77 0" stroke="#759e69" opacity=".55"/>
+              <path d="M-3 16C22 8 23 49 56 19S78 21 93 9" stroke="#fff" stroke-width="4"/>
+              <path d="M-3 16C22 8 23 49 56 19S78 21 93 9" stroke="#c16b37" stroke-dasharray="4 3" stroke-width="2.2"/>
+            </svg>
+            <span>户外</span>
+          </label>
+        </div>
+      </section>
+      <section id="layers" aria-labelledby="layers-title">
+        <h2 id="layers-title">地图图层</h2>
+        <label class="layer">
+          <svg viewBox="0 0 24 24" class="hike"><circle cx="14" cy="4" r="1.6"/><path d="m7 21 3-6 2-7 4 4h4m-9 1 4 3 1 5M8 7l-2 6m13-2-1 10"/></svg>
+          徒步路线<small id="hiking-hint"></small><input type="checkbox" id="hiking" role="switch">
+        </label>
+        <label class="layer">
+          <svg viewBox="0 0 24 24" class="bike"><circle cx="5" cy="16" r="4"/><circle cx="19" cy="16" r="4"/><path d="m5 16 4-8 4 8H5l5-8h6m-2-4h2l3 12M6 6h4"/></svg>
+          骑行路线<small id="cycling-hint"></small><input type="checkbox" id="cycling" role="switch">
+        </label>
+        <label class="layer">
+          <svg viewBox="0 0 24 24" class="transit"><rect x="5" y="2.5" width="14" height="15" rx="3"/><path d="M5 11h14m-7-8v8M8 14h.3m7.5 0h.3M9 18l-3 3m9-3 3 3M8 20h8"/></svg>
+          地铁与公共交通<small id="subway-hint"></small><input type="checkbox" id="subway" role="switch">
+        </label>
+        <label class="layer">
+          <svg viewBox="0 0 24 24" class="mountain"><path d="m2 19 8-15 4 8 3-5 5 12H2Z"/><path d="m7.5 9 3 2 2-2M14 12l3 7"/></svg>
+          3D 地形<small id="terrain-hint"></small><input type="checkbox" id="terrain" role="switch">
+        </label>
+        <div id="slope" hidden>
+          <label for="pitch">地形视角</label>
+          <input id="pitch" type="range" min="0" max="60" value="48" step="1">
+          <output id="degrees" for="pitch">48°</output>
+        </div>
+        <p id="capabilities" aria-live="polite"></p>
+      </section>
+      <section>
+        <h2>业务图层示例</h2>
+        <div class="overlays">
+          <label><input type="checkbox" id="points" checked>区域中心</label>
+          <label><input type="checkbox" id="areas">区域范围</label>
+          <label><input type="checkbox" id="lines">区域连线</label>
+          <label><input type="checkbox" id="heat">中心热力</label>
+        </div>
+      </section>
+      <details id="management" hidden>
+        <summary>地图更新</summary>
+        <label for="token">管理令牌</label><input type="password" id="token" autocomplete="off">
+        <label for="zip">区域包 ZIP</label><input type="file" id="zip" accept=".zip">
+        <button id="install" class="primary">安装或更新</button>
+        <button id="rollback" disabled>回滚上次导入</button>
+        <p id="update-state" role="status"></p>
+      </details>
+    </div>
+  </aside>
+  <div id="message" role="status" hidden></div>
+</body>
+</html>

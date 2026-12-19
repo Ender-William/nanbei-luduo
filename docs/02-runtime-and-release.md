@@ -1,6 +1,7 @@
 ---
 covers:
   - tools/audit_repository.py
+  - tools/preview.mjs
   - tests/browser_component.py
   - packages/map-sdk/scripts/viewport-budget.ts
   - .github/workflows/map.yml
@@ -12,7 +13,15 @@ covers:
 
 # 运行、更新与发布
 
+## 同源接入
+
+宿主把读取服务的 `/v1/*` 放在自己的同源前缀下。例如将 `/maps/v1/*` 转发到只读服务的 `/v1/*`，SDK 使用 `new MapDataClient('/maps/v1')`。同一前缀下的两个探针对应 `/maps/healthz` 和 `/maps/readyz`。保留请求体、查询参数、压缩协商、ETag 和 Range。管理路由使用独立鉴权入口，只向管理进程开放地图卷写权限。
+
+[Demo 代理](../apps/demo/server.mjs)可作为本地接入示例。若上游已挂在 `http://127.0.0.1:8081/maps`，将这个地址设为 `MAP_DATA_URL`，Demo 仍从同源 `/v1` 请求。服务地址不携带用户名、密码、查询参数或片段。代理不转发站点 Cookie，也不把上游 Set-Cookie 写回浏览器。只有显式启用的管理入口转发 Bearer 令牌。生产读取需鉴权时由宿主网关和 SDK 自定义请求头处理。
+
 ## SDK 及其消费方式
+
+本机通过 `npm run dev` 先构建、离线安装，再启动 Demo。指定 `MAP_DATA_URL` 可连接独立服务，否则内置的只读服务依次选择 `MAP_DATA_ROOT`、已有的 `.runtime/mapdata` 或固定开发样例。使用 `PORT` 更改预览端口。`npm run test:browser` 会同步打包副本并比较 SDK 及 Worker 字节，避免旧文件掩盖问题。
 
 性能验收在已运行的读取服务或 Demo 上执行。把 `MAP_DATA_URL` 设为不含 `/v1` 的服务地址，运行 `npm run bench:service` 测试各端点延迟，`npm run bench:viewport` 测试首视口瓦片流量。视口默认 3840×2160、z12、中心 7.42,43.73，可通过 `MAP_VIEWPORT_WIDTH`、`MAP_VIEWPORT_HEIGHT`、`MAP_VIEWPORT_ZOOM`、`MAP_VIEWPORT_CENTER` 修改。探针采用 SDK 的多包规划，合计 gzip 和未压缩 MVT 响应体。默认预算 1 MiB，可用 `MAP_VIEWPORT_BUDGET_BYTES` 调整。空视口无法证明预算达标，测试会返回非零退出码。
 

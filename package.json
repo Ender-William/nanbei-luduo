@@ -7,6 +7,9 @@
     "node": ">=24.12.0"
   },
   "scripts": {
+    "dev": "npm run prepare:demo && node tools/preview.mjs",
+    "prepare:demo": "npm run build:sdk && npm ci --prefix apps/demo --install-links --offline --ignore-scripts --no-audit --no-fund",
+    "test:demo": "node --test tests/demo-runtime.test.mjs tests/viewport-budget.test.mjs",
     "bench:viewport": "npm run bench:viewport --prefix packages/map-sdk",
     "bench:service": "npm run bench:service --prefix services/map-data",
     "build:sdk": "npm run build --prefix packages/map-sdk",
@@ -16,6 +19,7 @@
     "guard:install": "python -S tools/install_git_guard.py",
     "guard:index": "python -S tools/audit_repository.py --index --data-only",
     "guard:history": "python -S tools/audit_repository.py --history",
-    "start:map-data": "npm start --prefix services/map-data"
+    "start:map-data": "npm start --prefix services/map-data",
+    "start:demo": "npm start --prefix apps/demo"
   }
 }

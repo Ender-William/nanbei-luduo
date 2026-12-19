@@ -159,6 +159,12 @@ def main():
         page.reload()
         expect(page.locator("#view")).to_have_text("z10.0")
         assert not errors, errors
+        page.route("**/v1/catalog", lambda route: route.fulfill(
+            json={"packages": []},
+        ))
+        page.reload()
+        expect(page.locator("#loading")).to_have_text("No Data")
+        assert page.locator("#loading").is_visible()
         exercise_pan(browser, demo_url)
         print("Browser loaded packaged worker, MVT, font and sprite; search, layers and theme passed.")
 
