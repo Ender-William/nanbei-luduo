@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import http.client
 import json
 import logging
 import re
 import time
 import uuid
 import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -35,6 +35,8 @@ from luduo_manager.models.mapdata import (
     VectorPackagePullJob,
 )
 from luduo_manager.mapdata.window import is_within_update_window
+from luduo_sync.store import atomic_write
+from . import package_transport
 
 SOURCE_SETTING_KEY = "map.vector_package_source"
 DEFAULT_SOURCE = {
@@ -44,7 +46,6 @@ DEFAULT_SOURCE = {
     "default_version": "latest",
 }
 CHECKSUM_PATTERN = re.compile(r"^[0-9a-f]{64}$", re.I)
-OSM_TILE_HOST = "tile.openstreetmap.org"
 PARTIAL_DIRECTORY = ".pulls"
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 PROGRESS_COMMIT_BYTES = 512 * 1024
@@ -222,6 +223,7 @@ def retry_pull(session: Session, job_id) -> dict:
     job = _job_for_control(session, job_id)
     if job.status != PULL_FAILED:
         raise VectorPullError("只有失败的任务可以重试")
+    _ensure_no_active_job(session, job.region_code)
     job.status = PULL_QUEUED
     job.error = None
     session.flush()
@@ -236,9 +238,9 @@ def delete_pull(
 ) -> dict:
     """删除任务记录与 partial；运行中的 worker 会观测到行已消失。"""
     job = _job_for_control(session, job_id)
-    _remove_file(_partial_path(root, job.id))
     session.delete(job)
     session.flush()
+    _remove_file(_partial_path(root, job.id))
     return {"id": str(job.id), "status": "deleted"}
 
 
@@ -304,6 +306,47 @@ def pull_to_dict(job: VectorPackagePullJob) -> dict:
     }
 
 
+def _reserve_publication(session, session_factory, job_id):
+    """解压与校验可耗时数分钟，公布前重新检查任务，并持有短暂的数据库写事务。"""
+    while True:
+        _wait_for_runnable(lambda: _job_status(session_factory, job_id))
+        claim = session.execute(
+            update(VectorPackagePullJob)
+            .where(VectorPackagePullJob.id == job_id,
+                   VectorPackagePullJob.status.in_((PULL_QUEUED, PULL_DOWNLOADING)))
+            .values(status=PULL_DOWNLOADING, updated_at=datetime.now(timezone.utc))
+        )
+        if claim.rowcount == 1:
+            return
+        session.rollback()
+
+
+def _apply(session_factory, job_id, root, target, actor, region, checksum):
+    _wait_for_runnable(lambda: _job_status(session_factory, job_id))
+    try:
+        _verify_download(target, checksum)
+    except VectorPullError:
+        # 内容错误的整包不应再用作下次 Range 的前缀。
+        _remove_file(target)
+        raise
+    size = target.stat().st_size
+    with session_factory() as session:
+        row = import_zip(
+            root, target, expected_region=region,
+            before_publish=lambda: _reserve_publication(session, session_factory, job_id),
+        )
+        current = session.get(VectorPackagePullJob, job_id)
+        current.status = PULL_APPLIED
+        current.downloaded_bytes = size
+        current.total_bytes = size
+        current.package_version = row["package_version"]
+        current.installed_at = datetime.now(timezone.utc)
+        current.error = None
+        _write_audit(session, actor, "map.vector_package.pull.applied", current)
+        session.commit()
+        return pull_to_dict(current)
+
+
 def execute_pull(
     session_factory,
     job_id,
@@ -348,39 +391,18 @@ def execute_pull(
             timeout_seconds,
             lambda: _job_status(session_factory, job_id),
         )
-        actual_status = _job_status(session_factory, job_id)
-        if actual_status is None:
-            raise VectorPullCanceled("传输任务已删除")
-        _verify_download(target, expected_checksum)
-        row = import_zip(
-            root,
-            target,
-            expected_region=region_code,
-        )
-        with session_factory() as session:
-            current = session.get(VectorPackagePullJob, job_id)
-            if current is None:
-                raise VectorPullCanceled("传输任务已删除")
-            current.status = PULL_APPLIED
-            current.downloaded_bytes = target.stat().st_size
-            current.total_bytes = current.downloaded_bytes
-            current.package_version = row["package_version"]
-            current.installed_at = datetime.now(timezone.utc)
-            current.error = None
-            _write_audit(
-                session,
-                actor,
-                "map.vector_package.pull.applied",
-                current,
-            )
-            session.commit()
-            result = pull_to_dict(current)
+        result = _apply(session_factory, job_id, root, target, actor, region_code, expected_checksum)
         _remove_file(target)
         return result
     except VectorPullCanceled:
         _remove_file(target)
         return {"id": str(job_id), "status": "deleted"}
     except (VectorPullError, VectorPackageError, OSError) as error:
+        if _job_status(session_factory, job_id) is None:
+            _remove_file(target)
+            return {"id": str(job_id), "status": "deleted"}
+        if isinstance(error, VectorPackageError):
+            _remove_file(target)
         _record_failure(session_factory, job_id, actor, error)
         raise VectorPullError(_failure_message(error)) from error
 
@@ -403,6 +425,68 @@ def _claim_job(session: Session, job_id) -> bool:
     return int(result.rowcount or 0) == 1
 
 
+def _open_download(url: str, offset: int, timeout: int, validator: str):
+    headers = {"Range": f"bytes={offset}-"} if offset else {}
+    if offset and validator:
+        headers["If-Range"] = validator
+    try:
+        return package_transport.response(url, "GET", timeout, **headers)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code != 416 or not offset:
+            raise
+        # 断点可能是已传完但未入库的旧版本。仅重取一次完整对象。
+        return package_transport.response(url, "GET", timeout)
+
+
+def _receipt(target: Path) -> Path:
+    return target.with_name(target.name + ".validator")
+
+
+def _read_validator(target: Path) -> str:
+    path = _receipt(target)
+    if path.is_file() and not path.is_symlink() and path.stat().st_size < 4096:
+        text = path.read_text("utf8")
+        if text.isascii() and text.isprintable():
+            return text
+    return ""
+
+
+def _validator(response) -> str:
+    value = response.headers.get("ETag", "")
+    if not value.startswith('"') or not value.endswith('"'):
+        value = response.headers.get("Last-Modified", "")
+    return value if value.isascii() and value.isprintable() and len(value) < 4096 else ""
+
+
+def _receive(response, target, offset, previous, on_progress, status_provider):
+    if response.status not in (200, 206):
+        raise VectorPullError("矢量地图包响应异常")
+    partial = response.status == 206
+    if not offset and partial:
+        raise VectorPullError("未请求续传却收到了分段响应")
+    offset = offset if partial else 0
+    total = _response_total(response, offset)
+    checksum = response.headers.get("X-Map-Package-SHA256")
+    if checksum and not CHECKSUM_PATTERN.fullmatch(checksum):
+        raise VectorPullError("上游 SHA-256 响应头无效")
+    validator = _validator(response)
+    if partial and previous and validator != previous:
+        _remove_file(target)
+        raise VectorPullError("续传时地图版本已变化，请重试")
+    _wait_for_runnable(status_provider)
+    if not partial:
+        target.open("wb").close()
+    atomic_write(_receipt(target), validator.encode("ascii"))
+    _copy_response(response, target, offset, total, on_progress, status_provider)
+    if checksum:
+        try:
+            _verify_download(target, checksum)
+        except VectorPullError:
+            _remove_file(target)
+            raise
+
+
 def download_file(
     url: str,
     target: Path,
@@ -410,40 +494,45 @@ def download_file(
     timeout_seconds: int,
     status_provider: StatusProvider,
 ) -> None:
-    """流式下载并支持 Range；暂停期间不读取、不写入。"""
+    """流式下载，同一版本才续传。暂停时保留下载进度。"""
+    if target.is_symlink() or target.parent.is_symlink() or _receipt(target).is_symlink():
+        raise VectorPullError("拒绝链接形式的下载目录或断点文件")
     target.parent.mkdir(parents=True, exist_ok=True)
     offset = target.stat().st_size if target.exists() else 0
-    request = urllib.request.Request(url, headers={
-        "User-Agent": "Pseudos-Vector-Pull/1.0",
-        **({"Range": f"bytes={offset}-"} if offset else {}),
-    })
     try:
-        with urllib.request.urlopen(  # noqa: S310 - URL 已显式校验
-            request, timeout=timeout_seconds
-        ) as response:
-            if offset and getattr(response, "status", 200) != 206:
-                offset = 0
-            total = _response_total(response, offset)
-            mode = "ab" if offset else "wb"
-            with target.open(mode) as output:
-                downloaded = offset
-                while True:
-                    state = _wait_for_runnable(status_provider)
-                    chunk = response.read(DOWNLOAD_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    downloaded += len(chunk)
-                    if downloaded > MAX_ARCHIVE_BYTES:
-                        raise VectorPullError("矢量地图包超过 512MB")
-                    output.write(chunk)
-                    on_progress(downloaded, total)
-                    if state == PULL_PAUSED:
-                        continue
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        old = _read_validator(target) if offset else ""
+        with _open_download(url, offset, timeout_seconds, old) as response:
+            _receive(response, target, offset, old, on_progress, status_provider)
+    except VectorPullError:
+        raise
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise VectorPullError(f"矢量地图包下载失败 HTTP {error.code}") from error
+    except (OSError, ValueError, http.client.HTTPException) as error:
         message = _failure_message(error)
         if not message.startswith("磁盘空间不足"):
-            message = f"矢量地图包下载失败：{message}"
+            message = f"矢量地图包下载失败 {message}"
         raise VectorPullError(message) from error
+
+
+def _copy_response(response, target, offset, total, on_progress, status_provider):
+    if total is not None and total > MAX_ARCHIVE_BYTES:
+        raise VectorPullError("矢量地图包超过部署上限（64GiB）")
+    with target.open("ab" if offset else "wb") as output:
+        downloaded = offset
+        while True:
+            _wait_for_runnable(status_provider)
+            chunk = response.read(DOWNLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            _wait_after_read(status_provider)
+            downloaded += len(chunk)
+            if downloaded > MAX_ARCHIVE_BYTES:
+                raise VectorPullError("矢量地图包超过部署上限（64GiB）")
+            output.write(chunk)
+            on_progress(downloaded, total)
+    if total is not None and downloaded != total:
+        raise VectorPullError("矢量地图包下载长度不符")
 
 
 def recover_orphaned_jobs(
@@ -534,6 +623,19 @@ def _wait_for_runnable(status_provider: StatusProvider) -> str:
         time.sleep(PAUSE_POLL_SECONDS)
 
 
+def _wait_after_read(status_provider: StatusProvider) -> None:
+    """避免暂停在网络读取期间生效时提前提交该块的进度。"""
+    status = status_provider()
+    if status is None or status not in (
+        PULL_QUEUED,
+        PULL_DOWNLOADING,
+        PULL_PAUSED,
+    ):
+        raise VectorPullCanceled("传输任务已删除或停止")
+    if status == PULL_PAUSED:
+        _wait_for_runnable(status_provider)
+
+
 def _job_status(session_factory, job_id) -> str | None:
     with session_factory() as session:
         job = session.get(VectorPackagePullJob, job_id)
@@ -560,22 +662,31 @@ def _progress_callback(session_factory, job_id):
 
 def _response_total(response, offset: int) -> int | None:
     content_range = response.headers.get("Content-Range", "")
-    if "/" in content_range:
-        try:
-            return int(content_range.rsplit("/", 1)[1])
-        except ValueError:
-            logger.warning("无法解析 Content-Range：%s", content_range)
     length = response.headers.get("Content-Length")
-    if length and length.isdigit():
-        return int(length) + offset
-    return None
+    if getattr(response, "status", 200) == 206:
+        match = re.fullmatch(r"bytes (\d{1,16})-(\d{1,16})/(\d{1,16})", content_range)
+        if not match:
+            raise VectorPullError("矢量地图包响应缺少有效的续传范围")
+        start, end, total = map(int, match.groups())
+        if start != offset or end != total - 1 or start > end:
+            raise VectorPullError("矢量地图包续传范围与请求不一致")
+        if length is not None and str(total - offset) != length:
+            raise VectorPullError("矢量地图包续传长度不一致")
+        return total
+    if content_range:
+        raise VectorPullError("矢量地图包响应状态与范围不匹配")
+    if length is None:
+        return None
+    if not re.fullmatch("[0-9]{1,16}", length):
+        raise VectorPullError("矢量地图包响应长度不合法")
+    return int(length) + offset
 
 
 def _verify_download(target: Path, expected_checksum: str | None) -> None:
     if not target.is_file() or target.stat().st_size == 0:
         raise VectorPullError("下载文件为空")
     if target.stat().st_size > MAX_ARCHIVE_BYTES:
-        raise VectorPullError("矢量地图包超过 512MB")
+        raise VectorPullError("矢量地图包超过部署上限（64GiB）")
     if not expected_checksum:
         return
     digest = hashlib.sha256()
@@ -704,36 +815,26 @@ def _expand_template(
     region_name: str,
     version: str,
 ) -> str:
-    try:
-        expanded = template.format(
-            region_code=region_code,
-            region_name=region_name,
-            version=version,
-        )
-    except (KeyError, ValueError) as error:
-        raise VectorPullError("来源模板占位符不合法") from error
+    values = {"region_code": region_code, "region_name": region_name, "version": version}
+
+    def replace(match):
+        key = match[1]
+        if key not in values:
+            raise VectorPullError("来源模板占位符不合法")
+        return quote(values[key], safe="._-")
+
+    expanded = re.sub(r"\{([^{}]+)\}", replace, template)
+    if "{" in expanded or "}" in expanded:
+        raise VectorPullError("来源模板占位符不合法")
     _validate_remote_url(expanded)
     return expanded
 
 
 def _validate_remote_url(url: str) -> None:
-    parsed = urlparse(str(url or "").strip())
-    host = (parsed.hostname or "").lower()
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not host
-        or parsed.username
-        or parsed.password
-    ):
-        raise VectorPullError("地图包来源必须是 HTTP(S) 地址")
-    if parsed.scheme == "http" and host not in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    }:
-        raise VectorPullError("远程地图包来源必须使用 HTTPS")
-    if host == OSM_TILE_HOST or host.endswith(f".{OSM_TILE_HOST}"):
-        raise VectorPullError("不得从 OSM 志愿瓦片服务器批量拉取地图包")
+    try:
+        package_transport.origin(url)
+    except ValueError as error:
+        raise VectorPullError(str(error)) from error
 
 
 def _public_source_url(url: str) -> str:
@@ -791,5 +892,6 @@ def _partial_path(root: str | Path, job_id) -> Path:
 def _remove_file(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
+        _receipt(path).unlink(missing_ok=True)
     except OSError as error:
         logger.debug("partial 暂未删除，等待 worker 收尾：%s %s", path.name, error)

@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import re
 import urllib.error
-import urllib.request
+import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
-from . import revisions
+from . import package_transport, revisions
 
 from luduo_manager.mapdata.packages import REGION_PATTERN, list_installed
 from luduo_manager.mapdata.pulls import (
@@ -115,12 +115,13 @@ def check_region_update(
     head = (fetch_head or _fetch_head)(url)
     fingerprint = _fingerprint(head)
     previous = _checks(session).get(region)
-    update_available = bool(
-        previous
-        and previous.get("fingerprint")
-        and fingerprint
-        and previous["fingerprint"] != fingerprint
-    )
+    remote_version = head.get("package_version")
+    same = bool(previous and fingerprint and previous.get("fingerprint") == fingerprint)
+    ignored_at = previous.get("ignored_at") if same else None
+    if remote_version:
+        update_available = not ignored_at and installed["package_version"] != remote_version
+    else:
+        update_available = bool(previous and previous.get("fingerprint") and fingerprint and not same)
     checked_at = (now or datetime.now(timezone.utc)).isoformat()
     row = {
         "region_code": region,
@@ -128,6 +129,9 @@ def check_region_update(
         "package_version": installed["package_version"],
         "checked_at": checked_at,
         "fingerprint": fingerprint,
+        "remote_version": remote_version,
+        "sha256": head.get("sha256"),
+        "ignored_at": ignored_at,
         "etag": head.get("etag"),
         "last_modified": head.get("last_modified"),
         "remote_size": _remote_size(head),
@@ -143,9 +147,7 @@ def list_update_status(session: Session, root: str | Path) -> list[dict]:
     return [
         {
             **row,
-            "update_available": bool(
-                checks.get(row["region_code"], {}).get("update_available")
-            ),
+            **_availability(checks.get(row["region_code"], {}), row["package_version"]),
             "checked_at": checks.get(
                 row["region_code"], {}
             ).get("checked_at"),
@@ -157,6 +159,14 @@ def list_update_status(session: Session, root: str | Path) -> list[dict]:
         }
         for row in list_installed(root)
     ]
+
+
+def _availability(record: dict, installed: str) -> dict:
+    remote = record.get("remote_version")
+    available = bool(record.get("update_available"))
+    if remote:
+        available = not record.get("ignored_at") and remote != installed
+    return {"remote_version": remote, "sha256": record.get("sha256"), "update_available": available}
 
 
 def ignore_update(
@@ -221,7 +231,7 @@ def check_all_updates(
                 root,
                 row["region_code"],
                 fetch_head=fetch_head,
-                    now=now,
+                now=now,
             ))
         except (VectorLifecycleError, OSError) as error:
             results.append({
@@ -365,7 +375,7 @@ def _backup_dirs(root: str | Path, region: str) -> list[Path]:
 
 
 def _fingerprint(head: dict) -> str | None:
-    for field in ("etag", "last_modified"):
+    for field in ("sha256", "etag", "last_modified"):
         value = str(head.get(field) or "").strip()
         if value:
             return f"{field}:{value}"
@@ -385,22 +395,23 @@ def _remote_size(head: dict) -> int | None:
 
 
 def _fetch_head(url: str) -> dict:
-    request = urllib.request.Request(
-        url,
-        method="HEAD",
-        headers={"User-Agent": "Pseudos-Vector-Check/1.0"},
-    )
     try:
-        with urllib.request.urlopen(  # noqa: S310 - URL 已显式校验
-            request, timeout=HEAD_TIMEOUT_SECONDS
-        ) as response:
+        with package_transport.response(url, "HEAD", HEAD_TIMEOUT_SECONDS) as response:
+            checksum = response.headers.get("X-Map-Package-SHA256")
+            if checksum and not re.fullmatch("[a-f0-9]{64}", checksum):
+                raise VectorLifecycleError("上游 SHA-256 响应头无效")
             return {
                 "status": response.status,
+                "package_version": urllib.parse.unquote(response.headers.get("X-Map-Package-Version", "")) or None,
+                "sha256": checksum,
                 "etag": response.headers.get("ETag"),
                 "last_modified": response.headers.get("Last-Modified"),
                 "content_length": response.headers.get("Content-Length"),
             }
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise VectorLifecycleError(f"矢量包更新检查失败 HTTP {error.code}") from error
+    except (ValueError, OSError) as error:
         raise VectorLifecycleError(
             "矢量包上游更新检查失败"
         ) from error

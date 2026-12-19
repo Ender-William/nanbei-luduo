@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from threading import Lock
+
 from flask import Blueprint, current_app, request
 
 from luduo_manager.api.envelope import error, ok
@@ -21,6 +23,9 @@ from luduo_manager.mapdata.pulls import (
     retry_pull,
     save_package_source,
 )
+
+# 同一实例的多条 HTTP 线程共享提交锁，覆盖查重到事务提交之间的时间窗。
+_CONTROL_LOCK = Lock()
 
 vector_package_pulls_bp = Blueprint("vector_package_pulls", __name__)
 
@@ -70,7 +75,7 @@ def create_pull_endpoint():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return error(*MAP_3301, details={"reason": "请求体必须是 JSON 对象"})
-    with _session() as session:
+    with _CONTROL_LOCK, _session() as session:
         try:
             job = create_pull_job(
                 session,
@@ -118,7 +123,7 @@ def delete_pull_endpoint(pull_id: str):
     """删除任务记录与未完成分片。"""
     if admin_actor() is None:
         return error(*AUTH_1002)
-    with _session() as session:
+    with _CONTROL_LOCK, _session() as session:
         try:
             result = delete_pull(
                 session,
@@ -143,7 +148,7 @@ def bulk_pull_endpoint():
     ids = payload.get("ids")
     if not isinstance(ids, list) or not ids:
         return error(*MAP_3301, details={"reason": "ids 不能为空"})
-    with _session() as session:
+    with _CONTROL_LOCK, _session() as session:
         try:
             result = bulk_control_pulls(
                 session,
@@ -161,7 +166,7 @@ def bulk_pull_endpoint():
 def _control_endpoint(pull_id: str, handler):
     if admin_actor() is None:
         return error(*AUTH_1002)
-    with _session() as session:
+    with _CONTROL_LOCK, _session() as session:
         try:
             result = handler(session, pull_id)
             session.commit()

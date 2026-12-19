@@ -11,6 +11,7 @@
 - 为 map-data 增加 readiness、关联 ID 和安全的错误追踪响应头。
 - 为 map-data 增加显式配置的 CORS、浏览器预检和正确合并的缓存 `Vary` 响应头。
 - 为 map-manager 增加无需令牌的 liveness/readiness 探针和关联 ID。
+- 修复地图包下载在暂停竞态下多提交一个网络块的问题，保留断点数据并在恢复后继续写入。
 - 修复 Demo 在无地图覆盖时隐藏 `No Data`，并在能力消失后自动回退样式和关闭不可用图层。
 - 补齐 `feature()` 的区域、版本、瓦片和查询结果类型，并让俯仰角变化触发 `viewchange` 事件。
 - 去重 `VectorMap` 的重复 status 通知，减少连续交互时宿主无效更新。
