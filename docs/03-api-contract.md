@@ -99,6 +99,14 @@ const ready = await client.ready()
 
 显示资源、目录和字体清单支持 `HEAD`、`ETag` 与 `If-None-Match`。字体清单 `faces[].sha256` 标识实际字节。带 `?sha256=` 且匹配当前字体时允许长期缓存，不匹配返回 409，未固定摘要的地址要求重新验证。SDK 在支持 Web Crypto 的上下文额外校验下载字节。`/v1/catalog`、`/v1/search` 和 `/v1/feature` 的 `region` 参数返回 400。瓦片路径中的包代码仅用于寻址。
 
+## 管理服务
+
+管理服务端点使用 `/manage/map` 前缀，需要 `Authorization: Bearer <token>`，并通过统一响应信封返回 `data` 或 `error`。安装、拉取、PBF 构建、更新检查和回滚都属于宿主部署层能力，SDK 不直接调用管理端点。
+
+管理服务的 `GET /healthz` 和 `GET /readyz` 不需要令牌，分别用于进程存活和状态库/包目录检查。管理端点响应带 `X-Correlation-ID`，健康探针不会暴露令牌、状态库路径或地图根目录的绝对路径。
+
+管理服务必须与读取服务使用同一个地图根目录。读取服务挂载只读视图，管理服务拥有写权限。管理服务完成包切换后，宿主调用 `VectorMap.refreshCatalog()` 重新发现当前视口覆盖。
+
 ## 错误码与诊断
 
 只读服务错误响应统一为 `{ "error": { "code": "...", "message": "..." } }`，响应同时带有 `X-Correlation-ID`。常用错误码如下。
@@ -115,6 +123,8 @@ const ready = await client.ready()
 | `MAP_DATA_CATALOG_503` | 503 | 没有可用目录或挂载异常 | 检查服务就绪状态 |
 | `MAP_DATA_SEARCH_503` | 503 | 范围内已声明的检索索引均不可用 | 检查索引和数据版本 |
 | `MAP_DATA_500` | 500 | 服务内部错误 | 记录关联 ID 并按宿主策略重试 |
+
+管理服务使用 `AUTH_REQUIRED`、`MAP_3301`、`MAP_3302`、`MAP_3303`、`MAP_3307`、`MAP_3309`、`MAP_3311` 和 `MAP_3312` 表示鉴权、参数、包状态、依赖、体积、更新检查和回滚结果。管理任务的 `details` 只描述可操作原因，不返回本地绝对路径或令牌。
 
 ## 兼容策略
 

@@ -26,12 +26,25 @@ def schedule(app, stop):
         stop.wait(TICK_SECONDS)
 
 
+def admin_token(env):
+    token = env.get("MAP_ADMIN_TOKEN", "")
+    file = env.get("MAP_ADMIN_TOKEN_FILE", "")
+    if file and token:
+        raise SystemExit("MAP_ADMIN_TOKEN 和 MAP_ADMIN_TOKEN_FILE 只设置其中一个")
+    if file:
+        try:
+            token = Path(file).read_text("utf-8-sig").rstrip("\r\n")
+        except (OSError, UnicodeError):
+            raise SystemExit("无法读取 MAP_ADMIN_TOKEN_FILE") from None
+    if not token.strip():
+        raise SystemExit("需要 MAP_ADMIN_TOKEN 或 MAP_ADMIN_TOKEN_FILE")
+    return token
+
+
 def main():
     state = Path(os.getenv("MAP_STATE_ROOT", ".runtime/state")).resolve()
     packages = Path(os.getenv("MAP_DATA_ROOT", ".runtime/mapdata")).resolve()
-    token = os.getenv("MAP_ADMIN_TOKEN", "")
-    if not token.strip():
-        raise SystemExit("需要 MAP_ADMIN_TOKEN")
+    token = admin_token(os.environ)
     packages.mkdir(parents=True, exist_ok=True)
     stop = threading.Event()
     try:

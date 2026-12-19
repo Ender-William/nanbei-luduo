@@ -76,11 +76,12 @@ Demo 支持坐标链接 `/#map=缩放/纬度/经度`。使用[双包示例](04-o
 
 ## 启用更新
 
-完成根 README 的 npm 安装步骤后，在仓库根目录打开三个 PowerShell 终端。读取服务与管理服务应使用同一个 MAP_DATA_ROOT **绝对路径**。Demo 通过 HTTP 访问服务。
+完成根 README 的 npm 安装步骤并运行 `npm run prepare:demo`。在仓库根目录打开三个 PowerShell 7 终端。读取服务与管理服务应使用同一个 MAP_DATA_ROOT **绝对路径**。Demo 通过 HTTP 访问服务。
 
 ```powershell
-# 读取服务
+# 读取服务。空目录表示尚未安装地图。
 $env:MAP_DATA_ROOT = Join-Path (Get-Location) '.runtime/mapdata'
+[System.IO.Directory]::CreateDirectory($env:MAP_DATA_ROOT) | Out-Null
 node services/map-data/server.mjs
 ```
 
@@ -98,7 +99,9 @@ $env:MAP_MANAGER_URL = 'http://127.0.0.1:8082'
 npm start --prefix apps/demo
 ```
 
-管理端点使用 `Authorization: Bearer <令牌>`。每个包目录运行一个管理进程。读取服务只读挂载。Demo 只绑定回环地址；用于其他项目时，将内部服务置于项目自己的鉴权网关后。读者检索不需要持有管理令牌。
+管理端点使用 `Authorization: Bearer <令牌>`。每个包目录运行一个管理进程。读取服务只读挂载。Demo 只绑定回环地址；用于其他项目时，将内部服务置于项目自己的鉴权网关后。读者检索不需要持有管理令牌。管理服务的 `/healthz` 和 `/readyz` 不需要令牌，分别检查进程存活和状态库/包目录是否可用，所有管理响应带 `X-Correlation-ID`。
+
+地图包 `manifest.json` 的能力字段如下。`style_profiles` 允许 `default`、`vehicle`、`outdoors` 等样式模式，`vector_layers` 的首版稳定 ID 包括 `base`、`hiking_routes`、`cycling_routes`、`transit`，terrain 使用 `float32` 或 `dem-rgb`，并声明 `/v1/packages/{region}/terrain/{z}/{x}/{y}.dem` 或 `.png`、`min_zoom`、`max_zoom`。旧包缺少新字段时会自动按基础底图和默认三种模式读取。地形文件统一放在包内 `terrain/{z}/{x}/{y}.dem` 或 `.png`，更新、回滚和 ZIP 校验将其作为同一个版本的一部分处理。包只有在 MVT 中实际提供对应专用图层和所需属性时，才应声明可选图层能力，读取服务和 Demo 会据此降级。
 
 | 管理端点前缀 /manage/map | 方法与用途 |
 | --- | --- |
@@ -109,8 +112,6 @@ npm start --prefix apps/demo
 | /vector-package-pulls | POST 传 region_code、region_name，可选 version、expected_checksum、scheduled_at；返回 202 和任务 ID。GET 查看队列、进度及结果 |
 | /vector-package-pulls/{id}/pause、resume、retry | POST 暂停、恢复、重试成品包传输；下载分片和任务状态保存在本地 |
 | /vector-package-builds、/vector-package-builds/{id} | POST 提交 PBF 构建，GET 列表或单任务；支持批次及并发设置。PBF 来源与成品 ZIP 模板独立配置 |
-
-Linux x86_64 构建机可使用 `bash tools/osm-builder/install.sh` 准备 Java、Planetiler、Node 及辅助数据，按脚本输出设置 MAP_BUILDER_ROOT，再启动管理服务。直接使用已准备好的 ZIP 无需这些工具。服务器构建使用 --no-addresses，CLI 的额外地址提取需要安装 services/map-data/requirements-build.txt。单个 PBF 任务受理及终态持久化；进程重启后，未完成的任务标记中断，可核对版本再重新提交。批次汇总保存在本次进程内。
 
 ### 版本交接
 
