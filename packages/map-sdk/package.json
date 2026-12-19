@@ -2,7 +2,15 @@
   "name": "nanbei-luduo-map-sdk",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "files": ["dist", "LICENSE", "README.md", "THIRD-PARTY-NOTICES.txt"],
+  "files": [
+    "dist/index.js",
+    "dist/assets/tile-worker-*.js",
+    "dist/assets/search-worker-*.js",
+    "dist/types/**/*.d.ts",
+    "LICENSE",
+    "README.md",
+    "THIRD-PARTY-NOTICES.txt"
+  ],
   "type": "module",
   "description": "Browser WebGL2 renderer, layers and client for offline OSM vector packages",
   "main": "./dist/index.js",
@@ -11,7 +19,8 @@
     ".": { "types": "./dist/types/index.d.ts", "import": "./dist/index.js" }
   },
   "scripts": {
-    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "test": "node --test --test-concurrency=4 --experimental-strip-types test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepack": "npm run build",
     "test:package": "npm run build && node scripts/test-package.mjs",
     "bench:viewport": "node --experimental-strip-types scripts/viewport-budget.ts",

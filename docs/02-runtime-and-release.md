@@ -8,6 +8,8 @@ covers:
   - packages/map-sdk/src/service/client.ts
   - services/map-data
   - services/map-manager
+  - tests/browser_readme.py
+  - tests/theme_layers.py
   - apps/demo
 ---
 
