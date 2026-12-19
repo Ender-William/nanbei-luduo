@@ -24,3 +24,9 @@
 | `MAP_DATA_CORS_HEADERS` | 空 | 逗号分隔的附加请求头名称。内置 Authorization、Content-Type、If-None-Match、If-Range、Range、X-Correlation-ID |
 | `MAP_DATA_COMPRESSION` | `auto` | MVT 按客户端权重选择 br、gzip 或原始内容。设为 `br` 或 `gzip` 可限定压缩算法，`identity` 关闭压缩 |
 | `MAP_DATA_TILE_CACHE_SECONDS` | `300` | MVT 和地形瓦片缓存时间，整数秒，最大 31536000。设为 0 返回 `no-store`，适用于不同用户读取不同数据的部署 |
+
+## 独立资源目录
+
+`MAP_DISPLAY_ROOT` 或 `createMapDataServer({dataRoot, displayRoot})` 可以读取 [prepare_display.py](../../tools/prepare_display.py) 在仓库外创建的目录，包含 `assets/`、`catalog/` 和 `display-sources.json`。启动时核验固定文件、输出摘要和修订号，配置无效会拒绝启动。每个实例持有自己的内存快照，更新目录需重启读取进程。前端随后调用 `map.refreshCatalog()`。地区目录、字体清单、字体和图标支持 HEAD 与条件请求。
+
+浏览按实际地图覆盖自动匹配。`/v1/catalog/regions` 返回地区名称目录，`/v1/catalog` 返回本机可见的活动地图，`/v1/search` 和 `/v1/feature` 按位置跨包查询。浏览接口拒绝 `region` 选择参数。`layers=base` 可减少首屏传输，可选路线按需读取，详细参数见[API 契约](../../docs/03-api-contract.md)。

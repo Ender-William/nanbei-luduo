@@ -2,7 +2,9 @@
 covers:
   - tools/offline
   - tools/osm-builder
+  - tools/prepare_display.py
   - services/map-manager/luduo_sync
+  - services/map-manager/luduo_manager/mapdata/display_update.py
   - services/map-data/tools
   - services/map-data/display.mjs
 ---
@@ -28,3 +30,15 @@ covers:
 ## 6. 制作本地快照
 
 导出只选择活动版本及允许的文件。不要改写已有版本的地图字节后沿用相同的版本号。发布目录和地图目录必须相互独立。`--kit` 会离线打包 npm SDK、带运行依赖的读取服务、Demo、显示资源及标准库更新工具 `tool/luduo.pyz`。不含 Node 可执行文件和管理服务。首次准备机需有 npm 依赖缓存。`--display` 必须配合 `--kit`。省略它会携带基线显示资源。
+
+## 5. 更新显示资源、核对构建依赖
+
+地图使用的字体和地区名称可独立更新。制图容器外也可以在开发机用锁定的可选依赖组生成显示目录。以下命令假设已经缓存构建依赖，`.runtime/display-2` 尚不存在。
+
+```sh
+uv run --offline --locked --project services/map-manager --group builder python tools/prepare_display.py --cache .runtime/inputs --pin "$pin" --out .runtime/display-2
+```
+
+目录元数据必须成对提供。已知字体可以复用基线 WOFF2，源字体变化时执行离线转换。输出包含地区目录、字体、许可说明及 `display-sources.json`。使用 `MAP_DISPLAY_ROOT` 或 `createMapDataServer({ dataRoot, displayRoot })` 指向整个生成目录。服务在启动时校验清单、8 份输出和目录版本，拒绝不完整的清单、损坏文件、符号链接或目录联接。它只读取固定文件。切换显示目录后重启读取实例，再由宿主调用 `map.refreshCatalog()`。没有外置配置时使用随代码维护的基线字体和名称目录。
+
+`build-status` 从地图 manifest 和显示来源记录中读取 `source_files`，逐个核对实际使用的本地对象。无关目录的版本变化不会让所有地图都重建。`current` 表示记录的依赖相符，`rebuild` 表示输入已更新或显示输出有损坏，`blocked` 表示输入缺失或损坏，`untracked` 表示没有足够的依赖记录。旧版显示记录的 `outputs` 为空时只有输入校验，请重新生成再供外置服务使用。地图本体完整性另用 `verify`、`active` 和读取服务的 `/readyz` 核对。修改制图算法或工具版本后应按运维策略重新生成，输入相同并不能排除算法变化。
