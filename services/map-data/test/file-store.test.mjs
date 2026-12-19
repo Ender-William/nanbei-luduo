@@ -66,10 +66,36 @@ test('file store serves a mounted package without fixture fallback', async () =>
     const catalogBody = await catalog.json()
     assert.equal(catalogBody.packages.length, 1)
     assert.equal(catalogBody.packages[0].region_code, 'test-region')
+    assert.deepEqual(catalogBody.packages[0].style_profiles, [
+      'default', 'vehicle', 'outdoors',
+    ])
+    assert.deepEqual(catalogBody.packages[0].vector_layers, ['base'])
+    assert.deepEqual(catalogBody.packages[0].terrain, { enabled: false })
 
     const manifest = await fetch(`${base}/v1/packages/test-region/manifest`)
     assert.equal(manifest.status, 200)
     assert.equal((await manifest.json()).package_version, '2026.10.20-1')
+
+    const capabilities = await fetch(
+      `${base}/v1/packages/test-region/capabilities`,
+    )
+    assert.equal(capabilities.status, 200)
+    assert.deepEqual(await capabilities.json(), {
+      style_profiles: ['default', 'vehicle', 'outdoors'],
+      vector_layers: ['base'],
+      terrain: { enabled: false },
+    })
+
+    const layers = await fetch(`${base}/v1/packages/test-region/layers`)
+    assert.equal(layers.status, 200)
+    assert.deepEqual(await layers.json(), {
+      layers: [{
+        id: 'base',
+        label: '基础底图',
+        source: 'mvt',
+        required_properties: [],
+      }],
+    })
 
     const tile = await fetch(
       `${base}/v1/packages/test-region/tiles/default-light/0/0/0.mvt`,
@@ -237,4 +263,56 @@ test('invalid region names are rejected before filesystem access', async () => {
     assert.equal(response.status, 400)
     assert.equal((await response.json()).error.code, 'MAP_DATA_400')
   })
+})
+
+test('file store serves versioned float32 terrain tiles', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pseudos-map-terrain-'))
+  const packageDir = join(root, 'terrain-region')
+  const terrainDir = join(packageDir, 'terrain', '3', '2')
+  await mkdir(join(packageDir, 'tiles', '0', '0'), { recursive: true })
+  await mkdir(terrainDir, { recursive: true })
+  await writeFile(join(packageDir, 'manifest.json'), JSON.stringify({
+    ...MANIFEST,
+    region_code: 'terrain-region',
+    terrain: {
+      enabled: true,
+      format: 'float32',
+      tile_path: '/v1/packages/terrain-region/terrain/{z}/{x}/{y}.dem',
+      min_zoom: 3,
+      max_zoom: 14,
+    },
+  }))
+  await writeFile(join(packageDir, 'tiles', '0', '0', '0.mvt'), buildFixtureTile())
+  const heights = new Float32Array([0, 120.5, -4])
+  await writeFile(
+    join(terrainDir, '1.dem'),
+    Buffer.from(heights.buffer),
+  )
+  const server = createMapDataServer({ dataRoot: root })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  try {
+    const base = `http://127.0.0.1:${address.port}`
+    const response = await fetch(
+      `${base}/v1/packages/terrain-region/terrain/3/2/1.dem`,
+    )
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream')
+    assert.equal(response.headers.get('x-map-package-version'), MANIFEST.package_version)
+    assert.deepEqual(
+      Array.from(new Float32Array(await response.arrayBuffer())),
+      [0, 120.5, -4],
+    )
+
+    const stale = await fetch(
+      `${base}/v1/packages/terrain-region/terrain/3/2/1.dem?v=stale`,
+    )
+    assert.equal(stale.status, 409)
+    assert.equal((await stale.json()).error.code, 'MAP_DATA_VERSION_409')
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    )
+    await rm(root, { recursive: true, force: true })
+  }
 })

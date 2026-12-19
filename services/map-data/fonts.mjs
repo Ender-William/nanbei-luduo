@@ -1,9 +1,10 @@
 /**
  * 服务端字形资源：只提供 Apache-2.0 授权的 WOFF2 字体，字形栅格化仍在浏览器
- * 完成。字体不参与地图包版本，资源名本身作为不可变缓存键。
+ * 完成。字体不参与地图包版本，内容摘要作为不可变缓存键。
  */
 
 import { readFileSync } from 'node:fs'
+import { resource } from './resource-response.mjs'
 
 const FONT_FACES = [
   {
@@ -30,21 +31,37 @@ const LEGACY_FONT_FILES = [
   'noto-sans-sc-600.woff2',
 ]
 
-const ASSETS = new Map([
-  ...FONT_FACES,
-  ...LEGACY_FONT_FILES.map((file) => ({ file })),
-].map(({ file }) => [
-  file,
-  readFileSync(new URL(`./assets/${file}`, import.meta.url)),
-]))
+export const FONT_FILES = Object.freeze([
+  ...FONT_FACES.map(face => face.file),
+  ...LEGACY_FONT_FILES,
+])
 
-export function buildFontManifest() {
+const WOFF2_HEADER_BYTES = 48
+let builtin
+
+export function loadFontAssets(read) {
+  if (!read) {
+    builtin ??= loadFontAssets(file => readFileSync(new URL('./assets/' + file, import.meta.url)))
+    return builtin
+  }
+  return new Map(FONT_FILES.map(file => {
+    const bytes = read(file)
+    if (bytes.length < WOFF2_HEADER_BYTES || bytes.toString('ascii', 0, 4) !== 'wOF2'
+      || bytes.readUInt32BE(8) !== bytes.length || !bytes.readUInt16BE(12)) {
+      throw new Error('无效的 WOFF2 字体')
+    }
+    return [file, resource(bytes, 'font/woff2')]
+  }))
+}
+
+export function buildFontManifest(assets = loadFontAssets()) {
   return {
     family: 'Pseudos Map Sans',
     version: 'organic-roboto-droid-v1',
     license: 'Apache-2.0',
     faces: FONT_FACES.map((face) => ({
       file: face.file,
+      sha256: assets.get(face.file).sha256,
       weight: face.weight,
       style: 'normal',
       unicode_range: face.unicode_range,
@@ -53,5 +70,9 @@ export function buildFontManifest() {
 }
 
 export function fontAsset(file) {
-  return ASSETS.get(String(file || '')) ?? null
+  return fontResource(file)?.body ?? null
+}
+
+export function fontResource(file) {
+  return loadFontAssets().get(String(file || '')) ?? null
 }

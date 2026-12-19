@@ -8,6 +8,7 @@
 
 import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { normalizeLimit, normalizeText, sortRows, withDistance } from './search-order.mjs'
 
 export const SEARCH_FORMAT = 'sqlite-fts5'
 export const SEARCH_META_FORMAT = 'pseudos-search-fts5'
@@ -53,7 +54,6 @@ CREATE TABLE IF NOT EXISTS meta(
 );
 `
 
-const MAX_RESULTS = 100
 // 查询最终只返回最多 100 条；限制候选池可避免 0.5 核容器在宽泛文本
 // 查询时对上千条结果做对象转换、去重和多语言排序。
 const CANDIDATE_LIMIT = 256
@@ -73,15 +73,6 @@ const SELECT_COLUMNS = `
   p.source_class,
   p.rank
 `
-const LAYER_PRIORITY = {
-  place: 0,
-  poi: 1,
-  address: 2,
-  park: 3,
-  mountain_peak: 4,
-  water_name: 5,
-  transportation_name: 6,
-}
 const LAYER_ORDER_SQL = `
   CASE p.layer
     WHEN 'place' THEN 0
@@ -94,6 +85,27 @@ const LAYER_ORDER_SQL = `
     ELSE 9
   END
 `
+
+// 距离比较只需要 haversine 中单调递增的中间值，避免候选截断后漏掉最近点。
+const DISTANCE_SQL = [
+  'pow(sin(radians(p.lat - ?) / 2), 2)',
+  '+ cos(radians(?)) * cos(radians(p.lat)) * pow(sin(radians(p.lon - ?) / 2), 2)',
+].join(' ')
+
+function queryOrder(text, center, sort) {
+  if (sort === 'distance' && center) {
+    return { sql: DISTANCE_SQL + ', p.rowid', params: [center[1], center[1], center[0]] }
+  }
+  const priority = LAYER_ORDER_SQL + ', p.name COLLATE NOCASE, p.id'
+  if (!text) return { sql: priority, params: [] }
+  return {
+    sql: 'CASE WHEN p.name = ? COLLATE NOCASE THEN 0 ' +
+      'WHEN instr(lower(p.aliases), json_quote(?)) > 0 THEN 0 ' +
+      'WHEN instr(lower(p.name), ?) = 1 THEN 1 ELSE 2 END, ' +
+      LAYER_ORDER_SQL + ', coalesce(nullif(p.rank, 0), 999), p.rowid',
+    params: [text, text, text],
+  }
+}
 
 export class SearchIndexError extends Error {
   constructor(code, message, options) {
@@ -125,7 +137,7 @@ export function openSearchDatabase(path) {
       `PRAGMA cache_size = -${SEARCH_PAGE_CACHE_MIB * KIB_PER_MIB}`,
     )
     const meta = readMeta(db)
-    if (meta.format !== SEARCH_META_FORMAT) {
+    if (meta.format !== SEARCH_META_FORMAT || meta.schema_version !== SEARCH_SCHEMA_VERSION) {
       throw new SearchIndexError(
         'MAP_DATA_SEARCH_500',
         '检索索引格式不受支持',
@@ -172,45 +184,44 @@ class SqliteSearchIndex {
     const sort = String(options.sort || '') === 'distance' && center
       ? 'distance'
       : 'relevance'
-    let rows = text
-      ? this.searchText(text, category, bbox)
-      : this.browse(category, bbox, center, sort)
-    if (center) rows = rows.map((row) => withDistance(row, center))
-    rows = sortRows(rows, text, sort)
+    const order = queryOrder(text, center, sort)
+    const rows = text ? this.searchText(text, category, bbox, order) : this.browse(category, bbox, order, options.useRtree)
+    const selected = sortRows(rows, text, sort, center).slice(0, limit)
     return {
       index_version: this.indexVersion(),
-      results: rows.slice(0, limit),
+      results: center ? selected.map(row => withDistance(row, center)) : selected,
     }
   }
 
-  searchText(text, category, bbox) {
+  searchText(text, category, bbox, order) {
     const match = buildMatchQuery(text)
-    let rows = match ? this.fts(match, category, bbox) : []
+    let rows = match ? this.fts(match, category, bbox, order) : []
     if (rows.length === 0 && text.length >= 2) {
-      rows = this.like(text, category, bbox)
+      rows = this.like(text, category, bbox, order)
     }
     return dedupeRows(rows)
   }
 
-  fts(match, category, bbox) {
+  fts(match, category, bbox, order) {
     const where = buildWhere(category, bbox, false)
     const sql = `
       SELECT ${SELECT_COLUMNS}
       FROM places_fts f
       JOIN places p ON p.rowid = f.rowid
       WHERE places_fts MATCH ? ${where.sql}
-      ORDER BY p.rowid
+      ORDER BY ${order.sql}
       LIMIT ?
     `
     return this.all(
       sql,
       match,
       ...where.params,
+      ...order.params,
       CANDIDATE_LIMIT,
     )
   }
 
-  like(text, category, bbox) {
+  like(text, category, bbox, order) {
     const where = buildWhere(category, bbox, false)
     const pattern = `%${escapeLike(text)}%`
     const sql = `
@@ -221,7 +232,7 @@ class SqliteSearchIndex {
         OR p.address LIKE ? ESCAPE '\\'
         OR p.aliases LIKE ? ESCAPE '\\'
       ) ${where.sql}
-      ORDER BY p.rowid
+      ORDER BY ${order.sql}
       LIMIT ?
     `
     return this.all(
@@ -230,32 +241,22 @@ class SqliteSearchIndex {
       pattern,
       pattern,
       ...where.params,
+      ...order.params,
       CANDIDATE_LIMIT,
     )
   }
 
-  browse(category, bbox, center, sort) {
-    const where = buildWhere(category, bbox, true)
-    const distance = sort === 'distance' && center
-    const order = distance
-      ? `((p.lon - ?) * (p.lon - ?) + (p.lat - ?) * (p.lat - ?))`
-      : `${LAYER_ORDER_SQL}, p.name COLLATE NOCASE, p.id`
-    const params = distance
-      ? [center[0], center[0], center[1], center[1]]
-      : []
+  browse(category, bbox, order, useRtree = true) {
+    const where = buildWhere(category, bbox, useRtree)
     const sql = `
       SELECT ${SELECT_COLUMNS}
       FROM places p
       WHERE 1 = 1 ${where.sql}
-      ORDER BY ${order}
+      ORDER BY ${order.sql}
       LIMIT ?
     `
-    return this.all(
-      sql,
-      ...where.params,
-      ...params,
-      distance ? DISTANCE_CANDIDATE_LIMIT : CANDIDATE_LIMIT,
-    )
+    const limit = order.params.length ? DISTANCE_CANDIDATE_LIMIT : CANDIDATE_LIMIT
+    return this.all(sql, ...where.params, ...order.params, limit)
   }
 
   all(sql, ...params) {
@@ -315,10 +316,10 @@ function buildWhere(category, bbox, useRtree) {
         )
       `)
       params.push(bbox[2], bbox[0], bbox[3], bbox[1])
-    } else {
-      clauses.push('p.lon BETWEEN ? AND ? AND p.lat BETWEEN ? AND ?')
-      params.push(bbox[0], bbox[2], bbox[1], bbox[3])
     }
+    // RTree 使用单精度向外扩张的边界，必须用原始双精度坐标复核。
+    clauses.push('p.lon BETWEEN ? AND ? AND p.lat BETWEEN ? AND ?')
+    params.push(bbox[0], bbox[2], bbox[1], bbox[3])
   }
   return {
     sql: clauses.length > 0 ? `AND ${clauses.join(' AND ')}` : '',
@@ -372,72 +373,6 @@ function dedupeRows(rows) {
     unique.push(row)
   }
   return unique
-}
-
-function sortRows(rows, text, sort) {
-  return rows.sort((left, right) => {
-    if (sort === 'distance') {
-      const difference = left.distance_km - right.distance_km
-      if (difference !== 0) return difference
-    }
-    if (text) {
-      const score = relevance(left, text) - relevance(right, text)
-      if (score !== 0) return score
-    }
-    return layerPriority(left.layer) - layerPriority(right.layer)
-      || String(left.name).localeCompare(String(right.name), 'zh-CN')
-      || String(left.id).localeCompare(String(right.id))
-  })
-}
-
-function relevance(place, text) {
-  const name = normalizeText(place.name)
-  const aliases = (Array.isArray(place.aliases) ? place.aliases : [])
-    .map(normalizeText)
-  let match = 3
-  if (name === text || aliases.includes(text)) match = 0
-  else if (name.startsWith(text)) match = 1
-  else if (aliases.some((alias) => alias.startsWith(text))) match = 2
-  const placeBias = place.layer === 'place' ? 0 : 1
-  const rank = Number(place.rank) || 999
-  return match * 10_000 + placeBias * 1_000 + rank
-}
-
-function layerPriority(layer) {
-  return LAYER_PRIORITY[layer] ?? 9
-}
-
-function withDistance(place, center) {
-  return {
-    ...place,
-    distance_km: Math.round(
-      haversineKm(center[0], center[1], Number(place.lon), Number(place.lat))
-      * 100,
-    ) / 100,
-  }
-}
-
-function haversineKm(lon1, lat1, lon2, lat2) {
-  const radians = Math.PI / 180
-  const dLat = (lat2 - lat1) * radians
-  const dLon = (lon2 - lon1) * radians
-  const a = Math.sin(dLat / 2) ** 2
-    + Math.cos(lat1 * radians) * Math.cos(lat2 * radians)
-    * Math.sin(dLon / 2) ** 2
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-}
-
-function normalizeText(value) {
-  return String(value || '')
-    .normalize('NFKC')
-    .trim()
-    .toLocaleLowerCase()
-}
-
-function normalizeLimit(value) {
-  const number = Number(value ?? 10)
-  if (!Number.isFinite(number) || number < 1) return 10
-  return Math.min(Math.floor(number), MAX_RESULTS)
 }
 
 function escapeLike(value) {

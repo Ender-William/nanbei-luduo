@@ -37,11 +37,12 @@ export function findRasterBoundaryViolations({ packageJson, files }) {
     }
   }
   for (const [file, content] of Object.entries(files)) {
-    const rasterMime = content.match(RASTER_MIME)
+    const source = stripTerrainDeclaration(file, content)
+    const rasterMime = source.match(RASTER_MIME)
     if (rasterMime) {
       violations.push(`${file} 声明了地图栅格 MIME：${rasterMime[0]}`)
     }
-    const rasterExtension = content.match(RASTER_TILE_EXTENSION)
+    const rasterExtension = source.match(RASTER_TILE_EXTENSION)
     if (rasterExtension) {
       violations.push(
         `${file} 出现地图栅格扩展名：${rasterExtension[0]}`,
@@ -49,6 +50,17 @@ export function findRasterBoundaryViolations({ packageJson, files }) {
     }
   }
   return violations
+}
+
+// 仅剔除地形分支声明本身，仍检查同一个模块中的其他 MIME 和路由。
+function stripTerrainDeclaration(file, content) {
+  if (file === 'store.mjs' && content.includes('dem-rgb')) {
+    return content.replace(/(extension === 'png'\s*\?\s*)'image\/png'/, "$1'DEM'")
+  }
+  if (file !== 'server.mjs' || !content.includes('sendTerrainTile')) return content
+  const route = /(?:\\?\/)terrain(?:\\?\/)[^'\n"]*?\.png\b/
+  if (!route.test(content)) return content
+  return content.replace(route, 'DEM').replace(/const contentType = 'image\/png'/, '')
 }
 
 function productionSources(root) {

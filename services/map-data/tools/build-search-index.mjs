@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { VectorTile } from '@mapbox/vector-tile'
 import { PbfReader } from 'pbf'
 
+import { withinBbox } from '../search-order.mjs'
 import { SEARCH_FORMAT } from '../search-db.mjs'
 import { mergeAddressRecords } from './search-addresses.mjs'
 import { writeSearchDatabase } from './search-index-db.mjs'
@@ -149,7 +150,7 @@ if (args.addresses) {
   const addresses = Array.isArray(addressPayload)
     ? addressPayload
     : addressPayload.addresses
-  places = mergeAddressRecords(places, addresses)
+  places = mergeAddressRecords(places, addresses).filter(place => withinBbox(place, manifest.bbox))
   addressCount = places.filter((place) => place.layer === 'address').length
 }
 const payload = {
@@ -208,7 +209,7 @@ function collectPlaces(root, packageManifest) {
       for (let index = 0; index < layer.length; index += 1) {
         const feature = layer.feature(index)
         const place = toPlace(feature, layerName, layer.extent, tile)
-        if (!place) continue
+        if (!place || !withinBbox(place, packageManifest.bbox)) continue
         const key = place.id || [
           place.name,
           place.lon.toFixed(5),

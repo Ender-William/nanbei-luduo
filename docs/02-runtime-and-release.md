@@ -32,16 +32,20 @@ Demo 支持坐标链接 `/#map=缩放/纬度/经度`。例如 `/#map=16/43.7305/
 
 ## 读取 API
 
-基础地址默认为 `http://127.0.0.1:8081`。浏览器通常经宿主同源代理访问 /v1。直接运行 `node services/map-data/server.mjs`，未设置 MAP_DATA_ROOT 时返回固定开发样例。目录变量一经设置即使用文件模式，空目录返回空数组。生产镜像设置 MAP_DATA_ROOT=/data。services/docker-compose.yml 提供供同网络应用引用的内部只读服务，地图包位于 mapdata 卷。
+基础地址默认为 `http://127.0.0.1:8081`。浏览器通常经宿主同源代理访问 /v1。直接运行 `node services/map-data/server.mjs`，未设置 MAP_DATA_ROOT 时返回固定开发样例。目录变量一经设置即使用文件模式，空目录返回空数组。生产镜像设置 MAP_DATA_ROOT=/data。services/docker-compose.yml 提供供同网络应用引用的内部只读服务，地图包位于 mapdata 卷。独立域名直连时设置 `MAP_DATA_CORS_ORIGIN`，默认不开放跨域。
 
 | 方法及路径 | 功能 |
 | --- | --- |
-| GET /healthz、GET /v1/catalog | 运行状态和已安装 manifests；目录 JSON 为 `{packages: [...]}`，可按 `bbox=西,南,东,北` 和 `z` 查询视口相交的包，未覆盖时数组为空 |
+| GET /healthz、GET /readyz、GET /v1/catalog | 运行存活、目录 readiness 和已安装 manifests；目录 JSON 为 `{packages: [...]}`，可按 `bbox=西,南,东,北` 和 `z` 查询视口相交的包，未覆盖时数组为空 |
 | GET /v1/packages/{region}/manifest | 区域范围、源层级、包版本、样式和署名 |
+| GET /v1/packages/{region}/capabilities | 包声明的 `style_profiles`、`vector_layers` 和 `terrain` 能力 |
+| GET /v1/packages/{region}/layers | 图层 ID、显示名称、来源和所需 MVT 属性；未声明的可选图层不会出现在结果中 |
 | GET /v1/packages/{region}/tiles/{style}/{z}/{x}/{y}.mvt?v=版本 | XYZ 矢量瓦片，支持 ETag、304 与版本冲突 409；源层级内的稀疏空瓦片返回合法 MVT |
+| GET /v1/packages/{region}/terrain/{z}/{x}/{y}.dem?v=版本 | Float32 little-endian 高程瓦片；DEM RGB 包使用 `.png`，未声明或缺少数据返回 404，版本过期返回 409 |
 | POST /v1/search | 跨已安装区域检索，可传 q、category、limit、bbox、lon、lat、sort。按距离排序时传当前位置 |
 | POST /v1/feature | 按 lon、lat、z 查询要素，可传 tolerance。服务自动匹配覆盖包及源层级，未覆盖时 region_code 与 feature 均为 null |
 | GET /v1/fonts/manifest.json、GET /v1/fonts/{file}、GET /v1/sprite/{style}.svg | 本地字体及符号资源 |
+| GET /v1/catalog/regions | 地区名称与元数据，可通过 MAP_DISPLAY_ROOT 更新。浏览时使用 /v1/catalog 的实际覆盖 |
 
 检索与要素详情也支持 GET。旧调用迁移时，移除检索的 region 参数，将要素详情地址改为 `/v1/feature`。目录中的包标识用于寻址具体的瓦片资源。页面优先使用 POST。一般检索通过区域包的 SQLite FTS5/RTree 索引执行，旧包支持 search.json。浏览器内存内的小型自定义地点集合也可使用 SDK 的 LocalSearchClient。
 

@@ -49,3 +49,16 @@ test('raster boundary rejects map image content types and tile extensions', () =
   assert.match(violations.join('\n'), /image\/png/)
   assert.match(violations.join('\n'), /webp/)
 })
+
+test('raster boundary permits numeric DEM PNG resources under terrain routes', () => {
+  assert.deepEqual(findRasterBoundaryViolations({
+    packageJson: CLEAN_PACKAGE,
+    files: {
+      'server.mjs': [
+        "const route = /^\\/terrain\\/(\\\\d+)\\/(\\\\d+)\\/(\\\\d+)\\.png$/",
+        "const contentType = 'image/png'",
+        "function sendTerrainTile() { return '/terrain/' }",
+      ].join('\n'),
+    },
+  }), [])
+})

@@ -25,7 +25,7 @@ export function lonLatToTile(lon, lat, z) {
   }
   const count = 2 ** z
   const radians = lat * (Math.PI / 180)
-  const worldX = (lon + 180) / 360
+  const worldX = lon === 180 ? 0 : (lon + 180) / 360
   const worldY = (1 - Math.log(
     Math.tan(Math.PI / 4 + radians / 2),
   ) / Math.PI) / 2
@@ -41,16 +41,21 @@ export function featureSource(packages, lon, lat, zoom) {
   const longitude = lon === 180 ? -180 : lon
   const owners = packages.filter(({ bbox: [west, south, east, north], min_zoom }) =>
     zoom >= min_zoom && west <= longitude && longitude < east && south < lat && lat <= north)
-  const heightAt = latitude => Math.asinh(Math.tan(latitude * Math.PI / 180))
+  return owners.sort(comparePackageCoverage)[0]
+}
+
+/** 让重叠位置的要素与检索结果共用同一个优先级。 */
+export function comparePackageCoverage(a, b) {
+  const heightAt = latitude => Math.asinh(Math.tan(Math.max(-85.05112878,
+    Math.min(85.05112878, latitude)) * Math.PI / 180))
   const area = ({ bbox: [w, s, e, n] }) => (e - w) * (heightAt(n) - heightAt(s))
-  return owners.sort((a, b) => area(a) - area(b) || b.max_zoom - a.max_zoom
-    || a.region_code.localeCompare(b.region_code))[0]
+  return area(a) - area(b) || b.max_zoom - a.max_zoom
+    || a.region_code.localeCompare(b.region_code)
 }
 
 /** 在已定位瓦片中查找最上层本地要素；没有命中时返回 null。 */
 export function findFeatureAt(data, tile, lon, lat, tolerance = 8) {
   if (!data || data.byteLength === 0) return null
-  const point = tilePoint(lon, lat, tile)
   const target = Number.isFinite(tolerance)
     ? Math.max(0, Math.min(MAX_TOLERANCE, tolerance))
     : 8
@@ -58,6 +63,7 @@ export function findFeatureAt(data, tile, lon, lat, tolerance = 8) {
   const hits = []
   for (const [layerName, layer] of Object.entries(vectorTile.layers)) {
     const extent = layer.extent || TILE_EXTENT
+    const point = tilePoint(lon, lat, tile, extent)
     const scaledTolerance = target * extent / TILE_EXTENT
     for (let index = 0; index < layer.length; index += 1) {
       const feature = layer.feature(index)
@@ -83,16 +89,16 @@ export function findFeatureAt(data, tile, lon, lat, tolerance = 8) {
   }
 }
 
-function tilePoint(lon, lat, tile) {
+function tilePoint(lon, lat, tile, extent) {
   const count = 2 ** tile.z
   const radians = lat * (Math.PI / 180)
-  const worldX = (lon + 180) / 360
+  const worldX = lon === 180 ? 0 : (lon + 180) / 360
   const worldY = (1 - Math.log(
     Math.tan(Math.PI / 4 + radians / 2),
   ) / Math.PI) / 2
   return {
-    x: (worldX * count - tile.x) * TILE_EXTENT,
-    y: (worldY * count - tile.y) * TILE_EXTENT,
+    x: (worldX * count - tile.x) * extent,
+    y: (worldY * count - tile.y) * extent,
   }
 }
 

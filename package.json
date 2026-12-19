@@ -7,10 +7,13 @@
     "node": ">=24.12.0"
   },
   "scripts": {
+    "bench:service": "npm run bench:service --prefix services/map-data",
+    "test:map-data": "npm test --prefix services/map-data",
     "audit:repository": "python tools/audit_repository.py",
     "test:repository": "python tests/test_repository.py && python tests/test_data_boundary.py",
     "guard:install": "python -S tools/install_git_guard.py",
     "guard:index": "python -S tools/audit_repository.py --index --data-only",
-    "guard:history": "python -S tools/audit_repository.py --history"
+    "guard:history": "python -S tools/audit_repository.py --history",
+    "start:map-data": "npm start --prefix services/map-data"
   }
 }

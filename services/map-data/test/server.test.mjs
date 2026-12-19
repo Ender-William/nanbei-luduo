@@ -23,11 +23,99 @@ test('health endpoint declares a vector-only map data service', async () => {
   await withServer(async (base) => {
     const response = await fetch(`${base}/healthz`)
     assert.equal(response.status, 200)
+    assert.match(response.headers.get('x-correlation-id') ?? '', /^[0-9a-f-]{36}$/)
     const body = await response.json()
     assert.equal(body.service, 'map-data')
     assert.equal(body.render_mode, 'browser')
     assert.equal(body.vector_only, true)
+    assert.equal(response.headers.get('vary'), null)
   })
+})
+
+test('map data errors preserve a safe caller correlation id', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(`${base}/missing`, {
+      headers: { 'x-correlation-id': 'request-42' },
+    })
+    assert.equal(response.status, 404)
+    assert.equal(response.headers.get('x-correlation-id'), 'request-42')
+  })
+})
+
+test('CORS is opt-in and supports browser preflight requests', async () => {
+  const server = createMapDataServer({ corsOrigin: 'http://demo.local' })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  try {
+    const allowed = await fetch(`http://127.0.0.1:${address.port}/v1/catalog`, {
+      headers: { Origin: 'http://demo.local' },
+    })
+    assert.equal(allowed.headers.get('access-control-allow-origin'), 'http://demo.local')
+    assert.match(allowed.headers.get('access-control-expose-headers') ?? '', /X-Correlation-ID/)
+    assert.equal(allowed.headers.get('vary'), 'Origin')
+
+    const tile = await fetch(
+      `http://127.0.0.1:${address.port}/v1/packages/fixture-region/tiles/default-light/0/0/0.mvt`,
+      { headers: { Origin: 'http://demo.local' } },
+    )
+    assert.match(tile.headers.get('vary') ?? '', /Origin/)
+    assert.match(tile.headers.get('vary') ?? '', /Accept-Encoding/)
+
+    const preflight = await fetch(`http://127.0.0.1:${address.port}/v1/catalog`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://demo.local',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'Authorization',
+      },
+    })
+    assert.equal(preflight.status, 204)
+    assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /OPTIONS/)
+    assert.match(preflight.headers.get('access-control-allow-headers') ?? '', /Authorization/)
+
+    const denied = await fetch(`http://127.0.0.1:${address.port}/v1/catalog`, {
+      headers: { Origin: 'http://other.local' },
+    })
+    assert.equal(denied.headers.get('access-control-allow-origin'), null)
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    )
+  }
+})
+
+test('readiness endpoint reports data dependencies without exposing local paths', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(`${base}/readyz`)
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.service, 'map-data')
+    assert.equal(body.status, 'ready')
+    assert.deepEqual(body.checks, { catalog: 'ok' })
+    assert.equal(Object.keys(body).some((key) => key.includes('root')), false)
+  })
+})
+
+test('readiness endpoint returns a service error when the store cannot inspect data', async () => {
+  const server = createMapDataServer({
+    store: {
+      readiness() {
+        throw new Error('catalog unavailable')
+      },
+      close() {},
+    },
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/readyz`)
+    assert.equal(response.status, 503)
+    assert.equal((await response.json()).error.code, 'MAP_DATA_READY_503')
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    )
+  }
 })
 
 test('fixture manifest is available', async () => {
@@ -43,6 +131,47 @@ test('fixture manifest is available', async () => {
       body.tile_path,
       '/v1/packages/fixture-region/tiles/default-light/{z}/{x}/{y}.mvt',
     )
+  })
+})
+
+test('fixture capabilities are available for SDK feature negotiation', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(
+      `${base}/v1/packages/fixture-region/capabilities`,
+    )
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      style_profiles: ['default', 'vehicle', 'outdoors'],
+      vector_layers: ['base'],
+      terrain: { enabled: false },
+    })
+  })
+})
+
+test('fixture layers are available for map mode negotiation', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(
+      `${base}/v1/packages/fixture-region/layers`,
+    )
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      layers: [{
+        id: 'base',
+        label: '基础底图',
+        source: 'mvt',
+        required_properties: [],
+      }],
+    })
+  })
+})
+
+test('terrain requests report capability absence instead of returning map tiles', async () => {
+  await withServer(async (base) => {
+    const response = await fetch(
+      `${base}/v1/packages/fixture-region/terrain/3/2/1.dem`,
+    )
+    assert.equal(response.status, 404)
+    assert.equal((await response.json()).error.code, 'MAP_DATA_TERRAIN_404')
   })
 })
 

@@ -11,7 +11,11 @@ const LEVELS = new Set(['global', 'country', 'region', 'province'])
 const GROUPS = new Set(['global', 'greater-china', 'europe', 'world'])
 
 export function loadRegionCatalog(path = CATALOG_PATH) {
-  const parsed = JSON.parse(readFileSync(path, 'utf8'))
+  return parseRegionCatalog(readFileSync(path, 'utf8'))
+}
+
+export function parseRegionCatalog(raw) {
+  const parsed = JSON.parse(raw)
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Organic Maps 区域目录格式不合法')
   }
