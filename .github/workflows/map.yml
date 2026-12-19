@@ -7,6 +7,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -14,15 +17,33 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v5
+      - run: npm run test:repository
+      - run: npm run guard:history
+      - run: npm run audit:repository -- --head
       - run: npm ci --prefix packages/map-sdk
-      - run: npm test --prefix packages/map-sdk
+      - run: npm run test:sdk
       - run: npm run test:package --prefix packages/map-sdk
       - run: npm ci --prefix services/map-data
       - run: npm test --prefix services/map-data
+      - run: npm run test:builder
       - run: uv sync --locked --project services/map-manager
       - run: uv run --locked python -m unittest discover -s tests
         working-directory: services/map-manager
       - run: uv run --locked --project services/map-manager python tests/update_smoke.py
+      - run: npm run test:offline
+      - name: Validate offline deployment examples without downloading maps
+        run: |
+          docker compose -f tools/offline/compose.yml --profile management config --quiet
+          MAP_SOURCE_CACHE="$PWD/sources" MAP_DISPLAY_ROOT="$PWD/display" \
+            docker compose -f tools/offline/compose.yml -f tools/offline/compose.builder.yml \
+              -f tools/offline/compose.display.yml --profile management config --quiet
+          MAP_BUNDLE_ZIP="$PWD/private.zip" MAP_BUNDLE_SHA256="$(printf '0%.0s' {1..64})" \
+            docker compose -f tools/offline/compose.bundle.yml config --quiet
       - run: npm ci --install-links --prefix apps/demo
+      - run: npm run test:demo
       - run: uv run --with playwright python -m playwright install --with-deps chromium
       - run: uv run --with playwright python tests/browser_smoke.py
+      - run: uv run --with playwright python tests/browser_component.py
+      - run: uv run --with playwright python tests/browser_runtime.py
+      - run: uv run --with playwright python tests/browser_demo.py
+      - run: uv run --with playwright python tests/browser_readme.py
