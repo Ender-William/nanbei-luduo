@@ -8,6 +8,7 @@ covers:
   - packages/map-sdk/src/service/client.ts
   - services/map-data
   - services/map-manager
+  - tools/offline
   - tests/browser_readme.py
   - tests/theme_layers.py
   - apps/demo
@@ -43,6 +44,8 @@ SDK 包名为 `nanbei-luduo-map-sdk`，保留迁入时的版本号 0.1.0。开�
 | 生命周期 | 构造时传入 canvas，调用 whenIdle 等待绘制完成，组件卸载时调用 destroy |
 
 在有组织自己的 npm registry 的环境中，可以直接使用 npm pack 生成的 tarball。推送版号、包名所有权、registry 凭据及公开可见性由发布者管理。仓库的 CI 执行构建、打包和隔离安装；发布由维护者另行操作。
+
+Demo 支持坐标链接 `/#map=缩放/纬度/经度`。使用[双包示例](04-offline-data.md)自行制图后，可通过 `/#map=16/43.7305/7.420` 查看交界区域，`/#map=14/43.658/6.904` 观察西侧覆盖边缘。全新检出不包含这两份地图。开发样例由代码生成，业务部署应明确配置数据目录。
 
 默认流量测试与 SDK 默认图层一致。设置 `MAP_VIEWPORT_LAYERS=hiking,cycling,subway` 可以测量开启所有路线时的传输量。制作路线与小比例尺底图见[地图包构建工具](../services/map-data/tools/README.md)。
 

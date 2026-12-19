@@ -17,6 +17,7 @@ covers:
   - packages/map-sdk/src/text/map-fonts.ts
   - services/map-data/display.mjs
   - services/map-manager/luduo_manager/mapdata/osm_builder.py
+  - services/map-manager/luduo_sync
   - services/map-manager/luduo_manager/api
 ---
 

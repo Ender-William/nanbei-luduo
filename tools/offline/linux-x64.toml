@@ -1,0 +1,10 @@
+# GNU/Linux x86_64 构建机。核对 Node SHASUMS256.txt 和 Temurin 同名 .sha256.txt。
+[files]
+"node.tar.xz" = "https://nodejs.org/dist/v24.22.0/node-v24.22.0-linux-x64.tar.xz"
+"jre.tar.gz" = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz"
+"planetiler.jar" = "https://github.com/onthegomap/planetiler/releases/download/v0.10.2/planetiler.jar"
+
+[sha256]
+"node.tar.xz" = "cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008"
+"jre.tar.gz" = "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0"
+"planetiler.jar" = "f310bd0413e2e4512b27f4046d418664e8e1d3bf31603c2a70e23de06c167e4d"

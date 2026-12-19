@@ -1,53 +1,51 @@
-#!/bin/bash
-# 安装/刷新服务器端 OSM 区域包构建工具链（构建期联网，运行时不使用）。
-# 用法：从仓库根目录执行
-#   bash tools/osm-builder/install.sh [目标目录]
-# Linux x86_64 构建机使用；运行时读取服务无需安装。
+#!/usr/bin/env bash
+# GNU/Linux x86_64 构建机。MAP_BUILD_OFFLINE=1 时只使用预置的工具和 npm 缓存。
 set -euo pipefail
-
-REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-TARGET=${1:-"$REPO_ROOT/.runtime/buildtool"}
-NODE_VERSION=v24.6.0
-PLANETILER_VERSION=v0.10.2
-
-mkdir -p "$TARGET/sources" "$TARGET/builds"
-cd "$TARGET"
-TARGET=$(pwd)
-
-fetch() {
-  local url="$1" out="$2"
-  if [ -s "$out" ]; then return; fi
-  curl -fSL --retry 4 --retry-delay 2 -o "$out.partial" "$url"
-  mv "$out.partial" "$out"
-}
-
-if [ ! -x "node-$NODE_VERSION-linux-x64/bin/node" ]; then
-  fetch "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" node.tar.xz
-  tar -xf node.tar.xz
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+target=${1:-"$repo/.runtime/buildtool"}
+python=${MAP_BUILD_PYTHON:-python3}
+offline=${MAP_BUILD_OFFLINE:-0}
+[[ $(uname -sm) == 'Linux x86_64' ]] || { echo '需要 GNU/Linux x86_64 环境' >&2; exit 1; }
+mkdir -p "$target/builds" "$target/toolchains"
+target=$(cd "$target" && pwd)
+tools=${MAP_TOOL_CACHE:-"$target/tool-cache"}
+npm_cache=${MAP_NPM_CACHE:-"$target/npm-cache"}
+entry="$target/luduo-current"
+if [[ -e "$entry" && ! -L "$entry" ]]; then
+  echo "现有路径并非安装工具维护的链接，已保留 $entry" >&2
+  exit 1
 fi
 
-if [ ! -x jre/bin/java ]; then
-  fetch "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jre/hotspot/normal/eclipse" jre.tar.gz
-  mkdir -p jre
-  tar -xzf jre.tar.gz -C jre --strip-components=1
+flags=()
+if [[ "$offline" == 1 ]]; then
+  flags+=(--offline)
+  "$python" -c 'import osmium'
+else
+  "$python" -S "$repo/tools/offline.py" source-download \
+    --plan "$repo/tools/offline/linux-x64.toml" --cache "$tools"
+  "$python" -S "$repo/tools/offline.py" source-download \
+    --plan "$repo/tools/offline/reference.toml" --cache "$target/reference-cache"
+  "$python" -S "$repo/tools/offline.py" deploy \
+    --cache "$target/reference-cache" --target "$target/reference-data"
 fi
 
-fetch "https://github.com/onthegomap/planetiler/releases/download/$PLANETILER_VERSION/planetiler.jar" planetiler.jar
-
-mkdir -p mapdata
-cp -R "$REPO_ROOT/services/map-data/tools" mapdata/
-cp "$REPO_ROOT/services/map-data/"{package.json,package-lock.json,search-db.mjs} mapdata/
-PATH="$TARGET/node-$NODE_VERSION-linux-x64/bin:$PATH" npm --prefix mapdata ci
-
-# Planetiler 构建源缓存，避免每个任务重复下载大文件。
-fetch "https://naciscdn.org/naturalearth/packages/natural_earth_vector.sqlite.zip" \
-  sources/natural_earth_vector.sqlite.zip
-fetch "https://osmdata.openstreetmap.de/download/water-polygons-split-3857.zip" \
-  sources/water-polygons-split-3857.zip
-fetch "https://github.com/acalcutt/osm-lakelines/releases/download/v12/lake_centerline.shp.zip" \
-  sources/lake_centerline.shp.zip
-
-cat <<EOF
-OSM 构建工具链已就绪：$TARGET
-启动 map-manager 前设置 MAP_BUILDER_ROOT=$TARGET
-EOF
+release=$(mktemp -d "$target/toolchains/release.XXXXXXXX")
+"$python" -S "$repo/tools/osm-builder/unpack.py" "$tools" "$release"
+bin="$release/node-local/bin"
+service="$release/app/services/map-data"
+style="$release/app/packages/map-sdk/src/style"
+mkdir -p "$service/tools" "$style"
+cp "$repo/services/map-data/tools/"*.{py,mjs} "$service/tools/"
+cp "$repo/services/map-data/"{package.json,package-lock.json,*.mjs} "$service/"
+cp "$repo/packages/map-sdk/src/style/"*.ts "$style/"
+(
+  cd "$service"
+  env -i HOME="$release" PATH="$bin:$PATH" "$bin/npm" ci --cache "$npm_cache" \
+    --ignore-scripts --no-audit --no-fund "${flags[@]}"
+  "$bin/node" --input-type=module -e "await import('./tools/overview.mjs')"
+  "$bin/node" tools/derive-package.mjs --help | grep -F -- '--compact-overviews' >/dev/null
+  "$release/jre/bin/java" -version
+)
+ln -s "toolchains/${release##*/}" "$release/activate"
+mv -Tf "$release/activate" "$entry"
+printf '南北路多制图工具已就绪\nMAP_BUILDER_ROOT=%s\n' "$target"

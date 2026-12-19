@@ -1,0 +1,2 @@
+# 只拉取目录，随后可通过 extracts 和 plan 生成各地的匿名下载清单。
+groups = ["catalog"]
