@@ -1,3 +1,14 @@
+---
+covers:
+  - tools/audit_repository.py
+  - packages/map-sdk/scripts/viewport-budget.ts
+  - .github/workflows/map.yml
+  - packages/map-sdk/src/service/client.ts
+  - services/map-data
+  - services/map-manager
+  - apps/demo
+---
+
 # 运行、更新与发布
 
 ## SDK 及其消费方式

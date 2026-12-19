@@ -1,3 +1,11 @@
+---
+covers:
+  - packages/map-sdk
+  - services/map-data
+  - services/map-manager
+  - apps/demo
+---
+
 # nanbei-luduo · OSM 矢量地图组件拆分计划
 
 2026-12-03 · 设计提案。来源工作区为 Pseudos `acfd21b`，上游起点为 nanbei-luduo `dev` 的 `a60bb2a`。

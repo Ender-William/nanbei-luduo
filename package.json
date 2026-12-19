@@ -1,0 +1,16 @@
+{
+  "name": "nanbei-luduo",
+  "private": true,
+  "description": "Reusable offline OSM map SDK and services",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "scripts": {
+    "audit:repository": "python tools/audit_repository.py",
+    "test:repository": "python tests/test_repository.py && python tests/test_data_boundary.py",
+    "guard:install": "python -S tools/install_git_guard.py",
+    "guard:index": "python -S tools/audit_repository.py --index --data-only",
+    "guard:history": "python -S tools/audit_repository.py --history"
+  }
+}
