@@ -166,7 +166,7 @@ function placements(
   ]
 }
 
-function rectsOverlap(
+export function rectsOverlap(
   left: LayoutRect,
   right: LayoutRect,
   padding: number,

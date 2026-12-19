@@ -1,6 +1,7 @@
 ---
 covers:
   - tools/audit_repository.py
+  - tests/browser_component.py
   - packages/map-sdk/scripts/viewport-budget.ts
   - .github/workflows/map.yml
   - packages/map-sdk/src/service/client.ts
@@ -15,7 +16,7 @@ covers:
 
 SDK 包名为 `nanbei-luduo-map-sdk`，保留迁入时的版本号 0.1.0。开发使用 Node 24.12+。构建生成 dist/index.js、dist/types 和 dist/assets 中的两个 Worker。npm 的 files 白名单、exports 和 prepack 定义发布边界。Worker 位置相对于模块 URL 解析，部署到子路径时保留 dist 目录结构。浏览器需要 WebGL2，使用内容安全策略的宿主需允许加载部署的 Worker、字体、SVG 及图标解码使用的 blob 图像。
 
-`MapDataClient(baseUrl, fetchImpl?)` 负责目录、地点搜索和坐标要素详情。把 `client.mapOptions()` 传给 `VectorMap`，或直接传 `canvas` 和 `baseUrl`。SDK 自行发现全部已安装数据，按当前视口、缩放层级和包范围请求瓦片。相邻包可以同时显示，重叠时较小覆盖范围优先，源层级不足时可放大显示。未覆盖的部分在画布上重复显示 `No Data`。图案随地图平移，目录确认有覆盖的区域在等待瓦片时保留底色。固定缩放平移时，已排好的文字、道路名称和图标跟随地理位置移动，仍可见的标注保留碰撞位置，新进入布局的符号短暂淡入。`onStatus.coverage` 的值为 `loading`、`covered`、`none`、`error` 或 `overlay`，`visibleTiles` 统计当前视口已载入的瓦片。注入的 fetch 同时用于瓦片、字形清单、字体与图标。token 续期由宿主在请求时处理。宿主还可以使用 `interactive: false`、`setView` 和 `onViewChange` 对接已有相机。独立 Demo 使用 SDK 自身的拖动、缩放和拾取。
+`MapDataClient(baseUrl, optionsOrFetch?)` 负责目录、地点搜索、坐标要素详情、包能力和地形瓦片。把 `client.mapOptions()` 传给 `VectorMap`，或直接传 `canvas` 和 `baseUrl`。SDK 自行发现全部已安装数据，按当前视口、缩放层级和包范围请求瓦片。相邻包可以同时显示，重叠时较小覆盖范围优先，源层级不足时可放大显示。未覆盖的部分在画布上重复显示 `No Data`。图案随地图平移，目录确认有覆盖的区域在等待瓦片时保留底色。固定缩放平移时，已排好的文字、道路名称和图标跟随地理位置移动，仍可见的标注保留碰撞位置，新进入布局的符号短暂淡入。`onStatus.coverage` 的值为 `loading`、`covered`、`none`、`error` 或 `overlay`，`visibleTiles` 统计当前视口已载入的瓦片。注入的 fetch 同时用于瓦片、字形清单、字体与图标。token 续期由宿主在请求时处理。宿主还可以使用 `interactive: false`、`setView` 和 `onViewChange` 对接已有相机。独立 Demo 使用 SDK 自身的拖动、缩放和拾取。
 
 | 图层用途 | SDK 方法 |
 | --- | --- |
@@ -23,12 +24,12 @@ SDK 包名为 `nanbei-luduo-map-sdk`，保留迁入时的版本号 0.1.0。开�
 | 路线及节点 | setNetworkOverlayGroup |
 | GeoJSON 面 | setGeoFillGroup |
 | 热力、高亮 | setHeatmap、setSearchHighlights |
-| 底图与视口 | refreshCatalog、onCatalogChange、setView、onViewChange、onFeatureClick、pick |
-| 生命周期 | 构造时传入 canvas，组件卸载时调用 destroy |
+| 底图与视口 | refreshCatalog、onCatalogChange、onCoverageChange、setView、fitBounds、zoomAt、onViewChange、onFeatureClick、pick |
+| OSM 地图能力 | MapDataClient.capabilities、MapDataClient.layers、setStyleProfile、setLayerEnabled、getLayerVisibility |
+| 地形 | MapDataClient.terrainTile；VectorMap 在 `pitch > 0` 且包声明 terrain 时自动加载 DEM |
+| 生命周期 | 构造时传入 canvas，调用 whenIdle 等待绘制完成，组件卸载时调用 destroy |
 
 在有组织自己的 npm registry 的环境中，可以直接使用 npm pack 生成的 tarball。推送版号、包名所有权、registry 凭据及公开可见性由发布者管理。仓库的 CI 执行构建、打包和隔离安装；发布由维护者另行操作。
-
-Demo 支持坐标链接 `/#map=缩放/纬度/经度`。例如 `/#map=16/43.7305/7.420` 定位到摩纳哥街区；`/#map=14/43.658/6.904` 位于本次法国沿海包的西侧边缘。将视野往西移可以观察无覆盖区域的平铺效果。本机预览安装了法国包 `FR_PACA` 和摩纳哥包 `MC`。为消除原始提取范围造成的接缝，摩纳哥演示版 `mc-coast-1` 使用与法国包同源的滨海阿尔卑斯 OSM 数据，按原摩纳哥包范围单独构建。原版 `mc-offline-1` 在管理服务的本地版本历史中可回滚。
 
 ## 读取 API
 

@@ -37,6 +37,7 @@ interface Queued {
   active: boolean
   retryTimer: ReturnType<typeof setTimeout> | null
   settled: boolean
+  attempt: number
 }
 
 const DEFAULT_MAX_CONCURRENT = 4
@@ -146,6 +147,8 @@ export class TileScheduler {
   request(tile: TileId, loader: TileLoader, key = tileKey(tile)): Promise<ArrayBuffer> {
     const cached = this.cache.get(key)
     if (cached) {
+      this.cache.delete(key)
+      this.cache.set(key, cached)
       return Promise.resolve(cached)
     }
     const existing = this.inFlight.get(key)
@@ -170,6 +173,7 @@ export class TileScheduler {
       active: false,
       retryTimer: null,
       settled: false,
+      attempt: 0,
     }
     this.inFlight.set(key, { queued, promise })
     this.queue.push(queued)
@@ -178,9 +182,14 @@ export class TileScheduler {
   }
 
   cancelOutside(visible: ReadonlySet<string>): void {
-    for (const entry of [...this.inFlight.values()]) {
-      if (visible.has(entry.queued.key)) continue
-      this.finish(entry.queued, abortError())
+    this.clearing = true
+    try {
+      for (const entry of [...this.inFlight.values()]) {
+        if (!visible.has(entry.queued.key)) this.finish(entry.queued, abortError())
+      }
+    } finally {
+      this.clearing = false
+      this.pump()
     }
   }
 
@@ -215,39 +224,36 @@ export class TileScheduler {
       }
       queued.active = true
       this.activeCount += 1
-      this.runAttempt(queued, 1)
+      void this.runAttempt(queued)
     }
   }
 
-  private runAttempt(queued: Queued, attempt: number): void {
-    if (queued.controller.signal.aborted) {
-      this.finish(queued, abortError())
-      return
+  private async runAttempt(queued: Queued): Promise<void> {
+    queued.attempt += 1
+    try {
+      const data = await queued.loader(queued.tile, queued.controller.signal)
+      if (queued.settled) return
+      this.cacheSet(queued.key, data)
+      this.finish(queued)
+    } catch (error) {
+      if (queued.settled) return
+      if (shouldRetry(error) && queued.attempt < this.maxAttempts) this.retryLater(queued)
+      else this.finish(queued, error ?? new Error('瓦片加载失败'))
     }
-    queued.loader(queued.tile, queued.controller.signal)
-      .then((data) => {
-        if (queued.settled) return
-        this.cacheSet(queued.key, data)
-        this.finish(queued)
-      })
-      .catch((error: unknown) => {
-        if (queued.controller.signal.aborted) {
-          this.finish(queued, abortError())
-          return
-        }
-        if (shouldRetry(error) && attempt < this.maxAttempts) {
-          const delay = Math.min(
-            this.baseRetryDelayMs * 2 ** (attempt - 1),
-            MAX_RETRY_DELAY_MS,
-          )
-          queued.retryTimer = setTimeout(() => {
-            queued.retryTimer = null
-            this.runAttempt(queued, attempt + 1)
-          }, delay)
-          return
-        }
-        this.finish(queued, error)
-      })
+  }
+
+  /** 重试等待期间释放并发槽，避免弱网下其他可用瓦片也被阻塞。 */
+  private retryLater(queued: Queued): void {
+    queued.active = false
+    this.activeCount -= 1
+    const delay = Math.min(this.baseRetryDelayMs * 2 ** (queued.attempt - 1), MAX_RETRY_DELAY_MS)
+    queued.retryTimer = setTimeout(() => {
+      queued.retryTimer = null
+      if (queued.settled) return
+      this.queue.push(queued)
+      this.pump()
+    }, delay)
+    this.pump()
   }
 
   private finish(queued: Queued, error?: unknown): void {
@@ -257,8 +263,8 @@ export class TileScheduler {
       clearTimeout(queued.retryTimer)
       queued.retryTimer = null
     }
-    queued.controller.abort()
     this.inFlight.delete(queued.key)
+    if (error !== undefined) queued.controller.abort()
     this.removeQueued(queued)
     if (queued.active) {
       queued.active = false
@@ -289,6 +295,7 @@ function abortError(): DOMException {
 }
 
 function shouldRetry(error: unknown): boolean {
+  if (error instanceof Error && error.name === 'AbortError') return false
   if (error instanceof TileVersionConflictError) return false
   return !(error instanceof TileRequestError) || error.retryable
 }

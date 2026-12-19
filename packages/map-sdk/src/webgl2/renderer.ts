@@ -6,6 +6,9 @@
  * 不接收服务端栅格图。
  */
 
+import { MapFonts } from '../text/map-fonts.ts'
+import type { TerrainSurface } from '../core/terrain-surface.ts'
+import { TerrainPass, TERRAIN_VERTEX, TERRAIN_FRAGMENT } from './terrain-pass.ts'
 import type {
   VectorPoint,
   VectorTileLayer,
@@ -295,6 +298,8 @@ const POINT_STROKE_WIDTH = 1.5
 const POINT_STROKE_COLOR = [1, 1, 1, 0.95] as const
 
 export class WebGL2Renderer {
+  private terrain?: TerrainPass
+  private readonly fonts = new MapFonts()
   private readonly canvas: HTMLCanvasElement
   private readonly gl: WebGL2RenderingContext
   private readonly program: WebGLProgram
@@ -331,6 +336,7 @@ export class WebGL2Renderer {
   private readonly heatMaxOpacity: WebGLUniformLocation
   private theme: MapTheme = 'light'
   private styleProfile: MapStyleProfile = 'default'
+  private readonly layouts = new Map<WebGLProgram, WebGLVertexArrayObject>()
   private readonly prepared = new Map<string, PreparedTile>()
   private fences: WebGLSync[] = []
   private prepareBudget = Number.POSITIVE_INFINITY
@@ -385,7 +391,7 @@ export class WebGL2Renderer {
     this.gl = gl
     const initialPixelRatio = Math.max(0.5, options.pixelRatio ?? 1)
     const initialGlyphRatio = glyphRasterRatio(initialPixelRatio)
-    this.atlas = new GlyphAtlas(initialGlyphRatio)
+    this.atlas = new GlyphAtlas(initialGlyphRatio, this.fonts)
     this.atlasPixelRatio = initialGlyphRatio
     this.styleProfile = normalizeStyleProfile(options.styleProfile)
     this.maxPreparedTiles = Math.max(8, options.maxPreparedTiles ?? 256)
@@ -453,18 +459,22 @@ export class WebGL2Renderer {
     gl.useProgram(this.program)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
-    gl.enable(PRIMITIVE_RESTART_FIXED_INDEX)
+    // WebGL2 自动使用固定图元重启索引，enable 不接受该枚举。
   }
 
-  resize(width: number, height: number, pixelRatio = 1): void {
-    this.canvas.width = Math.max(1, Math.round(width * pixelRatio))
-    this.canvas.height = Math.max(1, Math.round(height * pixelRatio))
-    this.canvas.style.width = `${width}px`
-    this.canvas.style.height = `${height}px`
+  resize(width: number, height: number, pixelRatio = 1, sizeElement = true): void {
+    const w = Math.max(1, Math.round(width * pixelRatio))
+    const h = Math.max(1, Math.round(height * pixelRatio))
+    if (this.canvas.width !== w) this.canvas.width = w
+    if (this.canvas.height !== h) this.canvas.height = h
+    if (sizeElement) {
+      this.canvas.style.width = `${width}px`
+      this.canvas.style.height = `${height}px`
+    }
     this.gl.viewport(0, 0, this.canvas.width, this.canvas.height)
     const glyphRatio = glyphRasterRatio(pixelRatio)
     if (Math.abs(glyphRatio - this.atlasPixelRatio) > 0.001) {
-      this.atlas = new GlyphAtlas(glyphRatio)
+      this.atlas = new GlyphAtlas(glyphRatio, this.fonts)
       this.atlasPixelRatio = glyphRatio
       this.atlasTextureReady = false
     }
@@ -536,7 +546,7 @@ export class WebGL2Renderer {
     }
     const gl = this.gl
     gl.disable(gl.SCISSOR_TEST)
-    gl.useProgram(this.program)
+    this.useLayout(this.program)
     gl.uniform3f(this.xformX, 1, 0, 0)
     gl.uniform3f(this.xformY, 0, 1, 0)
     gl.uniform2f(this.viewportUniform, viewport.width, viewport.height)
@@ -569,7 +579,7 @@ export class WebGL2Renderer {
     }
     const gl = this.gl
     gl.disable(gl.SCISSOR_TEST)
-    gl.useProgram(this.program)
+    this.useLayout(this.program)
     gl.uniform3f(this.xformX, 1, 0, 0)
     gl.uniform3f(this.xformY, 0, 1, 0)
     gl.uniform2f(this.viewportUniform, viewport.width, viewport.height)
@@ -611,7 +621,7 @@ export class WebGL2Renderer {
     }
     const gl = this.gl
     gl.disable(gl.SCISSOR_TEST)
-    gl.useProgram(this.program)
+    this.useLayout(this.program)
     gl.uniform3f(this.xformX, 1, 0, 0)
     gl.uniform3f(this.xformY, 0, 1, 0)
     gl.uniform2f(this.viewportUniform, viewport.width, viewport.height)
@@ -669,6 +679,11 @@ export class WebGL2Renderer {
     return this.prepareCached(key, layers, zoom) !== null
   }
 
+  /** 当底图图层可见性变化时丢弃按旧图层集合生成的 GPU 缓冲。 */
+  invalidatePrepared(): void {
+    this.clearPrepared()
+  }
+
   setTheme(theme: MapTheme): void {
     this.theme = theme
     this.clearPrepared()
@@ -677,6 +692,100 @@ export class WebGL2Renderer {
   setStyleProfile(profile: MapStyleProfile): void {
     this.styleProfile = normalizeStyleProfile(profile)
     this.clearPrepared()
+  }
+
+  renderTerrain(surface: TerrainSurface | null): void {
+    if (!surface) {
+      this.terrain?.destroy()
+      this.terrain = undefined
+      return
+    }
+    const gl = this.gl
+    this.terrain ??= new TerrainPass(gl, createProgram(gl, TERRAIN_VERTEX, TERRAIN_FRAGMENT), createTexture(gl))
+    this.terrain.draw(surface)
+  }
+
+  /** 属性启用状态属于 VAO。道路缓存淘汰后，不能让文本或热力图继续引用它。 */
+  private useLayout(program: WebGLProgram): void {
+    const gl = this.gl
+    let vao = this.layouts.get(program)
+    if (!vao) {
+      const created = gl.createVertexArray()
+      if (!created) throw new Error('无法分配顶点属性布局')
+      this.layouts.set(program, created)
+      vao = created
+    }
+    gl.useProgram(program)
+    gl.bindVertexArray(vao)
+  }
+
+  private bufferFor(tile: PreparedTile, kind: 'buffer' | 'lineBuffer', cached: boolean): WebGLBuffer {
+    if (cached && tile[kind]) return tile[kind]
+    const gl = this.gl
+    const buffer = cached ? createBuffer(gl) : this[kind]
+    if (cached) {
+      tile[kind] = buffer
+      this.profile.buffersCreated++
+    }
+    const data = kind === 'buffer' ? tile.data : tile.lineData
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW)
+    return buffer
+  }
+
+  private uploadTile(prepared: PreparedTile, cacheKey?: string) {
+    const uploadStarted = performance.now()
+    const base = prepared.data.length ? this.bufferFor(prepared, 'buffer', !!cacheKey) : null
+    const lines = prepared.lineData.length ? this.bufferFor(prepared, 'lineBuffer', !!cacheKey) : null
+    const uploadMs = performance.now() - uploadStarted
+    this.profile.maxUploadMs = Math.max(this.profile.maxUploadMs, uploadMs)
+    if (uploadMs > 20 && this.profile.uploadSamples.length < 20) {
+      this.profile.uploadSamples.push({
+        key: cacheKey ?? 'uncached',
+        ms: uploadMs,
+        bytes: prepared.data.byteLength + prepared.lineData.byteLength,
+        commands: prepared.commands.length + (prepared.lineData.length > 0 ? 1 : 0),
+      })
+    }
+    return { base, lines }
+  }
+
+  private drawGeometry(
+    tile: PreparedTile,
+    transform: ScreenTransform,
+    viewport: { width: number; height: number },
+    buffers: { base: WebGLBuffer | null; lines: WebGLBuffer | null },
+    tileClip?: readonly [number, number, number, number],
+  ): RenderStats {
+    const gl = this.gl
+    const stats = { drawCalls: tile.commands.length, points: 0, lines: 0, polygons: 0 }
+    if (buffers.base) {
+      this.useLayout(this.program)
+      gl.uniform3f(this.xformX, transform.a, transform.b, transform.c)
+      gl.uniform3f(this.xformY, transform.d, transform.e, transform.f)
+      gl.uniform2f(this.viewportUniform, viewport.width, viewport.height)
+      bindPrepared(gl, buffers.base, this.program)
+      if (tileClip) gl.uniform4f(this.tileClip, ...tileClip)
+      for (const command of tile.commands) {
+        gl.drawArrays(command.mode, command.first, command.count)
+        if (command.kind === 'point') stats.points += command.count
+        if (command.kind === 'polygon') stats.polygons += command.drawables
+      }
+      if (tileClip) gl.uniform4f(this.tileClip, 0, 0, 0, 0)
+    }
+    if (buffers.lines) {
+      this.useLayout(this.lineProgram)
+      gl.uniform3f(this.lineXformX, transform.a, transform.b, transform.c)
+      gl.uniform3f(this.lineXformY, transform.d, transform.e, transform.f)
+      gl.uniform2f(this.lineViewport, viewport.width, viewport.height)
+      bindLinePrepared(gl, buffers.lines, this.lineProgram)
+      if (tileClip) gl.uniform4f(this.lineTileClip, ...tileClip)
+      gl.drawArrays(DRAW_TRIANGLES, 0, tile.lineData.length / STROKE_FLOATS_PER_VERTEX)
+      if (tileClip) gl.uniform4f(this.lineTileClip, 0, 0, 0, 0)
+      stats.drawCalls++
+      stats.lines = tile.lineDrawables
+    }
+    return stats
   }
 
   renderTile(
@@ -689,103 +798,25 @@ export class WebGL2Renderer {
     tileClip?: readonly [minX: number, minY: number, maxX: number, maxY: number],
   ): RenderStats {
     const gl = this.gl
+    const prepared = cacheKey
+      ? this.prepareCached(cacheKey, layers, zoom)
+      : prepareTile(layers, this.theme, this.styleProfile, zoom)
+    if (!prepared || (!prepared.data.length && !prepared.lineData.length)) {
+      return { drawCalls: 0, points: 0, lines: 0, polygons: 0 }
+    }
     if (clip) {
       gl.enable(gl.SCISSOR_TEST)
       gl.scissor(clip.x, clip.y, clip.width, clip.height)
     } else {
       gl.disable(gl.SCISSOR_TEST)
     }
-    gl.useProgram(this.program)
-    gl.uniform3f(this.xformX, transform.a, transform.b, transform.c)
-    gl.uniform3f(this.xformY, transform.d, transform.e, transform.f)
-    gl.uniform2f(this.viewportUniform, viewport.width, viewport.height)
-    const prepared = cacheKey
-      ? this.prepareCached(cacheKey, layers, zoom)
-      : prepareTile(layers, this.theme, this.styleProfile, zoom)
-    if (!prepared) {
+    try {
+      const buffers = this.uploadTile(prepared, cacheKey)
+      this.stats = this.drawGeometry(prepared, transform, viewport, buffers, tileClip)
+      return this.stats
+    } finally {
       gl.disable(gl.SCISSOR_TEST)
-      return { drawCalls: 0, points: 0, lines: 0, polygons: 0 }
     }
-    if (prepared.data.length === 0 && prepared.lineData.length === 0) {
-      gl.disable(gl.SCISSOR_TEST)
-      return { drawCalls: 0, points: 0, lines: 0, polygons: 0 }
-    }
-    const uploadStarted = performance.now()
-    if (prepared.data.length > 0) {
-      if (cacheKey) {
-        if (!prepared.buffer) {
-          prepared.buffer = gl.createBuffer() ?? undefined
-          if (!prepared.buffer) throw new Error('无法创建瓦片顶点缓冲')
-          this.profile.buffersCreated += 1
-          uploadPrepared(gl, prepared.buffer, this.program, prepared.data)
-        } else {
-          bindPrepared(gl, prepared.buffer, this.program)
-        }
-      } else {
-        uploadPrepared(gl, this.buffer, this.program, prepared.data)
-      }
-    }
-    if (prepared.lineData.length > 0) {
-      if (cacheKey) {
-        if (!prepared.lineBuffer) {
-          prepared.lineBuffer = gl.createBuffer() ?? undefined
-          if (!prepared.lineBuffer) throw new Error('无法创建道路顶点缓冲')
-          this.profile.buffersCreated += 1
-          uploadLinePrepared(gl, prepared.lineBuffer, this.lineProgram, prepared.lineData)
-        } else {
-          bindLinePrepared(gl, prepared.lineBuffer, this.lineProgram)
-        }
-      } else {
-        uploadLinePrepared(gl, this.lineBuffer, this.lineProgram, prepared.lineData)
-      }
-    }
-    const uploadMs = performance.now() - uploadStarted
-    this.profile.maxUploadMs = Math.max(this.profile.maxUploadMs, uploadMs)
-    if (uploadMs > 20 && this.profile.uploadSamples.length < 20) {
-      this.profile.uploadSamples.push({
-        key: cacheKey ?? 'uncached',
-        ms: uploadMs,
-        bytes: prepared.data.byteLength + prepared.lineData.byteLength,
-        commands: prepared.commands.length + (prepared.lineData.length > 0 ? 1 : 0),
-      })
-    }
-    const stats: RenderStats = {
-      drawCalls: prepared.commands.length,
-      points: 0,
-      lines: 0,
-      polygons: 0,
-    }
-    if (prepared.data.length > 0) {
-      const baseBuffer = cacheKey ? prepared.buffer : this.buffer
-      if (baseBuffer) bindPrepared(gl, baseBuffer, this.program)
-    }
-    if (tileClip) gl.uniform4f(this.tileClip, ...tileClip)
-    for (const command of prepared.commands) {
-      gl.drawArrays(command.mode, command.first, command.count)
-      if (command.kind === 'point') stats.points += command.count
-      if (command.kind === 'polygon') stats.polygons += command.drawables
-    }
-    if (tileClip) gl.uniform4f(this.tileClip, 0, 0, 0, 0)
-    if (prepared.lineData.length > 0) {
-      gl.useProgram(this.lineProgram)
-      gl.uniform3f(this.lineXformX, transform.a, transform.b, transform.c)
-      gl.uniform3f(this.lineXformY, transform.d, transform.e, transform.f)
-      gl.uniform2f(this.lineViewport, viewport.width, viewport.height)
-      const lineBuffer = cacheKey ? prepared.lineBuffer : this.lineBuffer
-      if (lineBuffer) bindLinePrepared(gl, lineBuffer, this.lineProgram)
-      if (tileClip) gl.uniform4f(this.lineTileClip, ...tileClip)
-      gl.drawArrays(
-        DRAW_TRIANGLES,
-        0,
-        prepared.lineData.length / STROKE_FLOATS_PER_VERTEX,
-      )
-      if (tileClip) gl.uniform4f(this.lineTileClip, 0, 0, 0, 0)
-      stats.drawCalls += 1
-      stats.lines += prepared.lineDrawables
-    }
-    this.stats = stats
-    gl.disable(gl.SCISSOR_TEST)
-    return stats
   }
 
   /**
@@ -811,7 +842,7 @@ export class WebGL2Renderer {
     gl.viewport(0, 0, this.heatWidth, this.heatHeight)
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    gl.useProgram(this.heatPointProgram)
+    this.useLayout(this.heatPointProgram)
     gl.uniform2f(this.heatViewport, viewport.width, viewport.height)
     gl.uniform1f(
       this.heatPixelRatio,
@@ -836,7 +867,7 @@ export class WebGL2Renderer {
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, this.canvas.width, this.canvas.height)
-    gl.useProgram(this.heatColorProgram)
+    this.useLayout(this.heatColorProgram)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.heatTexture)
@@ -885,7 +916,7 @@ export class WebGL2Renderer {
         opacity,
       ])
     }
-    gl.useProgram(this.program)
+    this.useLayout(this.program)
     gl.uniform3f(this.xformX, 1, 0, 0)
     gl.uniform3f(this.xformY, 0, 1, 0)
     gl.uniform2f(this.viewportUniform, viewport.width, viewport.height)
@@ -917,7 +948,7 @@ export class WebGL2Renderer {
         icon.opacity,
       )
     }
-    gl.useProgram(this.textProgram)
+    this.useLayout(this.textProgram)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.textBuffer)
     gl.bufferData(
       gl.ARRAY_BUFFER,
@@ -1000,7 +1031,7 @@ export class WebGL2Renderer {
     const glyphs = this.buildGlyphVertices(labels)
     if (glyphs.vertices.length === 0) return false
     const gl = this.gl
-    gl.useProgram(this.textProgram)
+    this.useLayout(this.textProgram)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.textBuffer)
     gl.bufferData(
       gl.ARRAY_BUFFER,
@@ -1207,8 +1238,14 @@ export class WebGL2Renderer {
     }
   }
 
-  async loadIconSprite(url: string, token: string | null = null, fetchImpl = fetch): Promise<void> {
-    await this.iconAtlas.loadSprite(url, token, fetchImpl)
+  async loadIconSprite(
+    url: string,
+    token: string | null = null,
+    fetchImpl = fetch,
+    headers?: HeadersInit,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.iconAtlas.loadSprite(url, token, fetchImpl, headers, signal)
     this.iconTextureReady = false
   }
 
@@ -1217,12 +1254,19 @@ export class WebGL2Renderer {
     fontBaseUrl: string,
     token: string | null = null,
     fetchImpl = fetch,
+    headers?: HeadersInit,
+    signal?: AbortSignal,
   ): Promise<void> {
-    await this.atlas.loadRemoteFonts(manifestUrl, fontBaseUrl, token, fetchImpl)
+    await this.fonts.load(manifestUrl, fontBaseUrl, token, fetchImpl, headers, signal)
+    this.atlas.refreshFonts()
     this.atlasTextureReady = false
   }
 
   destroy(): void {
+    this.fonts.destroy()
+    this.renderTerrain(null)
+    for (const vao of this.layouts.values()) this.gl.deleteVertexArray(vao)
+    this.layouts.clear()
     this.clearPrepared()
     for (const fence of this.fences) this.gl.deleteSync(fence)
     this.fences = []
@@ -1270,6 +1314,7 @@ export class WebGL2Renderer {
       this.profile.prepareSamples.push({ key, ms: prepareMs })
     }
     const entry: PreparedTile = { ...prepared, layers }
+    if (cached) this.discardPrepared(key)
     this.prepared.set(key, entry)
     while (this.prepared.size > this.maxPreparedTiles) {
       const oldest = this.prepared.keys().next().value
@@ -1356,8 +1401,6 @@ export class WebGL2Renderer {
 
 const DRAW_POINTS = 0
 const DRAW_TRIANGLES = 4
-/** OpenGL ES 3.0 GL_PRIMITIVE_RESTART_FIXED_INDEX。 */
-const PRIMITIVE_RESTART_FIXED_INDEX = 0x8d69
 
 function glyphRasterRatio(canvasPixelRatio: number): number {
   return Math.max(MIN_GLYPH_RASTER_RATIO, canvasPixelRatio)
@@ -1496,17 +1539,6 @@ function uploadPrepared(
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
   gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW)
   configureVertexAttributes(gl, program)
-}
-
-function uploadLinePrepared(
-  gl: WebGL2RenderingContext,
-  buffer: WebGLBuffer,
-  program: WebGLProgram,
-  data: Float32Array,
-): void {
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-  gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW)
-  configureLineAttributes(gl, program)
 }
 
 function bindPrepared(

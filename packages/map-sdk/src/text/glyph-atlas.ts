@@ -3,6 +3,8 @@
  * 一次性上传为纹理。字形完全在本机生成，不请求外部字体或 OSM 服务。
  */
 
+import { MapFonts } from './map-fonts.ts'
+
 export interface GlyphMetrics {
   char: string
   /** 图集归一化 UV；纹理上传不翻转，v=0 对应图集顶部。 */
@@ -48,7 +50,6 @@ const FONT_WEIGHT = 500
 const MAX_TEXT_LAYOUTS = 2048
 const MAX_TEXT_RUNS = 2048
 const FALLBACK_FONT_STACK = '"Roboto Medium", "Droid Sans Fallback", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif'
-const remoteFontStackLoads = new Map<string, Promise<string>>()
 
 export class GlyphAtlas {
   readonly canvas: HTMLCanvasElement
@@ -75,7 +76,10 @@ export class GlyphAtlas {
   private generationValue = 0
   private fontStack = FALLBACK_FONT_STACK
 
-  constructor(pixelRatio: number) {
+  private readonly fonts: MapFonts
+
+  constructor(pixelRatio: number, fonts = new MapFonts()) {
+    this.fonts = fonts
     this.pixelRatio = Math.max(0.5, pixelRatio)
     this.fontDevice = Math.max(
       10,
@@ -92,7 +96,7 @@ export class GlyphAtlas {
     this.context.textBaseline = 'alphabetic'
     this.context.textAlign = 'left'
     this.context.fillStyle = '#ffffff'
-    this.applyFontStack(this.fontStack)
+    this.refreshFonts()
   }
 
   private applyFontStack(fontStack: string): void {
@@ -144,22 +148,20 @@ export class GlyphAtlas {
     fontBaseUrl: string,
     token: string | null = null,
     fetchImpl = fetch,
+    defaultHeaders?: HeadersInit,
+    signal?: AbortSignal,
   ): Promise<void> {
-    const key = `${manifestUrl}|${fontBaseUrl}`
-    let pending = remoteFontStackLoads.get(key)
-    if (!pending) {
-      pending = loadRemoteFontStack(manifestUrl, fontBaseUrl, token, fetchImpl)
-      remoteFontStackLoads.set(key, pending)
-      pending.catch(() => {
-        if (remoteFontStackLoads.get(key) === pending) {
-          remoteFontStackLoads.delete(key)
-        }
-      })
-    }
-    const fontStack = await pending
-    await document.fonts.ready
-    this.applyFontStack(fontStack)
-    this.reset()
+    await this.fonts.load(manifestUrl, fontBaseUrl, token, fetchImpl, defaultHeaders, signal)
+    this.refreshFonts()
+  }
+
+  refreshFonts(): void {
+    this.applyFontStack(this.fonts.stack ? this.fonts.stack + ', ' + FALLBACK_FONT_STACK : FALLBACK_FONT_STACK)
+    if (this.glyphs.size || this.textLayouts.size || this.textRuns.size) this.reset()
+  }
+
+  destroy(): void {
+    this.fonts.destroy()
   }
 
   /** 以 CSS 像素测量浏览器 shaping 后的整段文本宽度。 */
@@ -302,62 +304,4 @@ export class GlyphAtlas {
     }
     return layout
   }
-}
-
-async function loadRemoteFontStack(
-  manifestUrl: string,
-  fontBaseUrl: string,
-  token: string | null,
-  fetchImpl: typeof fetch,
-): Promise<string> {
-  const headers: Record<string, string> = {}
-  if (token) headers.Authorization = `Bearer ${token}`
-  const response = await fetchImpl(manifestUrl, { headers })
-  if (!response.ok) {
-    throw new Error(`地图字体清单请求失败：${response.status}`)
-  }
-  const detail = await response.json() as {
-    data?: FontManifest
-    family?: string
-    faces?: FontManifestFace[]
-  }
-  const manifest = detail.data ?? detail
-  const family = String(manifest.family || '').trim()
-  const faces = Array.isArray(manifest.faces) ? manifest.faces : []
-  if (!family || faces.length === 0) {
-    throw new Error('地图字体清单不完整')
-  }
-  for (const face of faces) {
-    const file = String(face.file || '').trim()
-    if (!/^[a-z0-9][a-z0-9.-]{0,127}\.woff2$/.test(file)) continue
-    const fontResponse = await fetchImpl(
-      `${fontBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(file)}`,
-      { headers },
-    )
-    if (!fontResponse.ok) {
-      throw new Error(`地图字体请求失败：${fontResponse.status}`)
-    }
-    const bytes = await fontResponse.arrayBuffer()
-    const descriptors: FontFaceDescriptors = {
-      weight: String(face.weight || 400),
-      style: String(face.style || 'normal'),
-    }
-    if (face.unicode_range) descriptors.unicodeRange = face.unicode_range
-    const font = new FontFace(family, bytes, descriptors)
-    await font.load()
-    document.fonts.add(font)
-  }
-  return `"${family.replace(/"/g, '')}", ${FALLBACK_FONT_STACK}`
-}
-
-interface FontManifestFace {
-  file?: string
-  weight?: number
-  style?: string
-  unicode_range?: string
-}
-
-interface FontManifest {
-  family?: string
-  faces?: FontManifestFace[]
 }

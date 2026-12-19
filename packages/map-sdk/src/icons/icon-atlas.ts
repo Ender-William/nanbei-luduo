@@ -56,14 +56,23 @@ export class IconAtlas {
   }
 
   /** 服务端 sprite 到达后覆盖内置图集；失败时保留本地降级。 */
-  async loadSprite(url: string, token: string | null = null, fetchImpl = fetch): Promise<void> {
-    const headers: Record<string, string> = {}
-    if (token) headers.Authorization = `Bearer ${token}`
-    const response = await fetchImpl(url, { headers })
+  async loadSprite(
+    url: string,
+    token: string | null = null,
+    fetchImpl = fetch,
+    defaultHeaders?: HeadersInit,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const headers = new Headers(defaultHeaders)
+    if (token && !headers.has('authorization')) {
+      headers.set('authorization', `Bearer ${token}`)
+    }
+    const response = await fetchImpl(url, { headers, signal })
     if (!response.ok) {
       throw new Error(`地图图标资源请求失败：${response.status}`)
     }
     const svg = await response.text()
+    signal?.throwIfAborted()
     if (!svg.trimStart().startsWith('<svg')) {
       throw new Error('地图图标资源不是合法 SVG')
     }
@@ -72,6 +81,7 @@ export class IconAtlas {
     )
     try {
       const image = await loadImage(objectUrl)
+      signal?.throwIfAborted()
       const context = this.canvas.getContext('2d')
       if (!context) throw new Error('无法创建图标图集画布')
       context.clearRect(0, 0, ATLAS_SIZE, ATLAS_SIZE)

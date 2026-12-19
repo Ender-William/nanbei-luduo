@@ -6,12 +6,15 @@ covers:
   - services/map-data/http-policy.mjs
   - services/map-data/package-catalog.mjs
   - services/map-data/mvt-layers.mjs
+  - packages/map-sdk/src/core/tile-resources.ts
   - services/map-data/feature-at.mjs
   - services/map-data/search-db.mjs
   - services/map-data/search-order.mjs
   - services/map-data/search-store.mjs
   - services/map-data/tile-response.mjs
   - packages/map-sdk/src/webgl2/vector-map.ts
+  - packages/map-sdk/src/core/terrain-field.ts
+  - packages/map-sdk/src/text/map-fonts.ts
   - services/map-data/display.mjs
   - services/map-manager/luduo_manager/mapdata/osm_builder.py
   - services/map-manager/luduo_manager/api
@@ -44,6 +47,25 @@ const ready = await client.ready()
 要素容差以视图层级的 4096 单位瓦片为参考，服务根据各图层的实际 extent 和超出原生层级的倍数换算。经度 180° 和 −180° 采用同一个西界瓦片。
 
 `search()` 以 `PlaceQueryResult` 返回 `results` 和可选的检索元数据。结果可包含 `region_name`、`aliases`、`layer`、`source_class`、`rank` 和有中心坐标时的 `distance_km`。状态探针的 `MapServiceHealth.checks` 保留每项检查的状态。
+
+## SDK 相机、状态与生命周期
+
+`VectorMap` 只需要宿主的画布和读取连接。初始化支持 `initialView`、`interactive`、`theme`、`styleProfile`、`layers` 等选项。浏览、检索与拾取都依据位置，不接受指定地图包的 `region` 选项。`getVisiblePackages()` 返回当前视口的包元信息副本，适用于动态署名和能力提示。`onCatalogChange` 接收整个目录，`onCoverageChange` 只在参与当前视口的包变化时触发。
+
+| 方法 | 单位或约定 |
+| --- | --- |
+| `setView({center, zoom, bearing, pitch})` | 接受部分字段。中心为 `[经度, 纬度]`，旋转与倾角以度为单位，倾角限制在 0 到 85 度。 |
+| `zoomAt(delta, from, to?)`、`panByPixels(dx, dy)` | 画布内 CSS 像素。`from` 和 `to` 支持双指缩放中心的移动。 |
+| `fitBounds(bounds, options?)` | 西、南、东、北。`padding` 可传统一像素值或四边对象，可指定 `maxZoom`。 |
+| `project(point)`、`unproject(pixel)`、`pick(point, tolerancePx?)` | 投影、反算和拾取使用当前表面。拾取默认容差 8 个 CSS 像素。 |
+| `getElevation(point)` | 返回已加载的米制高度，当前未加载返回 `null`。平视不主动获取 DEM。 |
+| `refreshCatalog()`、`whenIdle({signal, timeoutMs})` | 前者重新发现地图与显示资源，保留视图。后者等待资源和帧队列完成，返回 `VectorMapStatus`，默认超时 30 秒，0 关闭超时。超时为 `TimeoutError`，实例销毁时未完成的等待以 `AbortError` 结束。 |
+
+`on(event, listener)` 返回取消函数，也可用 `off` 移除。事件包括 `viewchange`、`catalogchange`、`coveragechange`、`featureclick`、`contextlost`、`contextrestored`、`status`、`error`、`destroy`。状态由 `coverage`、`plannedTiles`、`visibleTiles`、`loadedTiles` 和 `errors` 构成。`status` 仅在数值变化时发出。`coverage` 可为 `loading`、`covered`、`none`、`error` 或 `overlay`。无覆盖是正常结果，资源失败应另查错误。传统回调继续兼容。具体接入见[打包示例](../packages/map-sdk/README.md)。
+
+网络错误统一抛出 `MapDataError`，包含 `status`、`code`、`details` 和服务返回的 `correlationId`。宿主可以据此区分缺包、版本冲突、鉴权失败和临时服务错误。
+
+连接失败对应 `MAP_DATA_NETWORK` 和状态 0，收到无法解析或结构异常的 JSON 对应 `MAP_DATA_INVALID_RESPONSE` 和原 HTTP 状态。取消或超时保留原始异常。单次调用的请求头优先于默认请求头，只有两者都没有设置 Authorization 时才采用 `token`。当基础路径为 `/maps/v1` 时，探针位于 `/maps/healthz` 与 `/maps/readyz`，地形模板也会保留 `/maps` 前缀。地图包不能指定其他请求域名。
 
 ## 只读服务
 

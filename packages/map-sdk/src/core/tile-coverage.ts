@@ -1,9 +1,10 @@
 /** 本地地图包的视口覆盖和新旧瓦片交接。 */
 
-import { viewportBounds, type ViewState, type Viewport } from './camera.ts'
+import { pitchScale, viewportBounds, type ViewState, type Viewport } from './camera.ts'
 import { lonLatToWorld, tileToWorldRect, type WorldRect } from './mercator.ts'
-import { planTiles } from './tile-plan.ts'
 import { tileKey, type TileId } from './tile.ts'
+import type { TerrainFormat } from './terrain.ts'
+import type { RegionManifest } from '../service/client.ts'
 
 export interface VectorTileSource {
   region?: string
@@ -13,6 +14,36 @@ export interface VectorTileSource {
   bounds?: readonly [number, number, number, number]
   minZoom: number
   maxZoom: number
+  selectableLayers?: readonly string[]
+  layerMinZoom?: Readonly<Record<string, number>>
+  terrain?: {
+    format: TerrainFormat
+    tilePath: string
+    minZoom: number
+    maxZoom: number
+  }
+}
+
+/** 让预算测试与运行时使用完全相同的清单映射。 */
+export function tileSource(p: RegionManifest): VectorTileSource {
+  return {
+    region: p.region_code,
+    version: p.package_version,
+    style: p.style_profile,
+    bounds: p.bbox,
+    minZoom: p.min_zoom,
+    maxZoom: p.max_zoom,
+    selectableLayers: p.layer_filter === true ? p.vector_layers : undefined,
+    layerMinZoom: p.layer_min_zoom,
+    ...(p.terrain?.enabled ? {
+      terrain: {
+        format: p.terrain.format,
+        tilePath: p.terrain.tile_path,
+        minZoom: p.terrain.min_zoom,
+        maxZoom: p.terrain.max_zoom,
+      },
+    } : {}),
+  }
 }
 
 export interface CoveredVectorTile {
@@ -24,40 +55,80 @@ export interface CoveredVectorTile {
 
 const WORLD: WorldRect = { minX: 0, minY: 0, maxX: 1, maxY: 1 }
 
-/** 计算视口覆盖的请求。区域包优先覆盖自己范围，较大包补充余下区域。 */
+interface OwnedArea {
+  source: VectorTileSource
+  parts: WorldRect[]
+}
+
+/** 先判断世界坐标轴，再判断相机旋转后的两条屏幕轴。 */
+function visibleArea(view: ViewState, viewport: Viewport) {
+  const envelope = viewportBounds(view, viewport)
+  const [cx, cy] = lonLatToWorld(view.center)
+  const angle = view.bearing * Math.PI / 180
+  const c = Math.cos(angle), s = Math.sin(angle)
+  const ac = Math.abs(c), as = Math.abs(s)
+  const scale = 2 * 256 * 2 ** view.zoom
+  const w = viewport.width / scale, h = viewport.height / scale / pitchScale(view)
+  const intersects = (rect: WorldRect) => {
+    if (!intersection(rect, envelope)) return false
+    if (!view.bearing) return true
+    const x = (rect.minX + rect.maxX) / 2 - cx, y = (rect.minY + rect.maxY) / 2 - cy
+    const rx = (rect.maxX - rect.minX) / 2, ry = (rect.maxY - rect.minY) / 2
+    return Math.abs(c * x - s * y) < w + ac * rx + as * ry
+      && Math.abs(s * x + c * y) < h + as * rx + ac * ry
+  }
+  return { envelope, intersects }
+}
+
+type VisibleArea = ReturnType<typeof visibleArea>
+
+function areas(zoom: number, sources: readonly VectorTileSource[], visible: VisibleArea): OwnedArea[] {
+  const eligible = sources
+    .filter(source => zoom >= source.minZoom)
+    .map(source => ({ source, bounds: sourceBounds(source) }))
+    .filter(({ bounds }) => visible.intersects(bounds))
+    .sort((left, right) => area(left.bounds) - area(right.bounds)
+      || right.source.maxZoom - left.source.maxZoom
+      || (left.source.region ?? '').localeCompare(right.source.region ?? ''))
+  const owned: WorldRect[] = []
+  const result: OwnedArea[] = []
+  for (const { source, bounds } of eligible) {
+    const parts = subtractAll([bounds], owned).filter(visible.intersects)
+    if (parts.length) result.push({ source, parts })
+    owned.push(bounds)
+  }
+  return result
+}
+
+/** 先裁剪区域，再用共享预算选择能容纳整个视口的最高层级。 */
 export function planVectorTileCoverage(
   view: ViewState,
   viewport: Viewport,
   sources: readonly VectorTileSource[],
   limit: number,
 ): CoveredVectorTile[] {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('瓦片预算必须是正整数')
   const zoom = Math.floor(view.zoom)
-  const visible = viewportBounds(view, viewport)
-  const eligible = sources
-    .filter(source => zoom >= source.minZoom)
-    .map(source => ({ source, bounds: sourceBounds(source) }))
-    .filter(({ bounds }) => intersection(bounds, visible))
-    .sort((left, right) => area(left.bounds) - area(right.bounds)
-      || right.source.maxZoom - left.source.maxZoom
-      || (left.source.region ?? '').localeCompare(right.source.region ?? ''))
-  const plans = new Map<number, TileId[]>()
-  const owned: WorldRect[] = []
-  const tiles: CoveredVectorTile[] = []
-  for (const { source, bounds } of eligible) {
-    const coverage = subtractAll([bounds], owned)
-    if (!coverage.some(rect => intersection(rect, visible))) continue
-    const level = Math.min(zoom, source.maxZoom)
-    let plan = plans.get(level)
-    if (!plan) {
-      plan = planTiles(view, viewport, { maxTileZoom: level, maxTiles: limit }).tiles
-      plans.set(level, plan)
-    }
-    tiles.push(...sourceTiles(source, plan, coverage, visible))
-    owned.push(bounds)
-  }
+  const visible = visibleArea(view, viewport)
+  const regions = areas(zoom, sources, visible)
+  if (!regions.length) return []
+  const minimum = Math.min(...regions.map(r => r.source.minZoom))
+  const maximum = Math.min(zoom, Math.max(...regions.map(r => r.source.maxZoom)))
   const center = lonLatToWorld(view.center)
-  return tiles.sort((left, right) => distance(left, center) - distance(right, center))
-    .slice(0, limit)
+  for (let level = maximum; level >= minimum; level--) {
+    const tiles: CoveredVectorTile[] = []
+    for (const region of regions) {
+      const { source } = region
+      const z = Math.max(source.minZoom, Math.min(level, source.maxZoom))
+      const remaining = level === minimum ? Infinity : limit - tiles.length
+      tiles.push(...sourceTiles(region, z, visible, remaining))
+      if (level !== minimum && tiles.length > limit) break
+    }
+    if (tiles.length <= limit || level === minimum) {
+      return tiles.sort((a, b) => distance(a, center) - distance(b, center)).slice(0, limit)
+    }
+  }
+  return []
 }
 
 /** Visible package bounds used to mask the No Data background, independent of tile readiness. */
@@ -80,7 +151,10 @@ export function resolveVectorTileCoverage(
   const current = targets.filter(ready)
   if (current.length === targets.length) return current
   const replaced = current.flatMap(tile => tile.coverage)
-  const fallback = previous.filter(ready).flatMap(tile => {
+  const identity = ({ source }: CoveredVectorTile) =>
+    JSON.stringify([source.region, source.version, source.style])
+  const active = new Set(targets.map(identity))
+  const fallback = previous.filter(tile => active.has(identity(tile)) && ready(tile)).flatMap(tile => {
     const coverage = subtractAll(tile.coverage, replaced)
     return coverage.length ? [{ ...tile, coverage }] : []
   })
@@ -99,24 +173,35 @@ export function tileLocalCoverage(tile: TileId, rect: WorldRect, extent: number)
 }
 
 function sourceTiles(
-  source: VectorTileSource,
-  plan: readonly TileId[],
-  coverage: readonly WorldRect[],
-  visible: WorldRect,
+  { source, parts }: OwnedArea, z: number, visible: VisibleArea, limit: number,
 ): CoveredVectorTile[] {
-  return plan.flatMap(tile => {
-    const rect = tileToWorldRect(tile.z, tile.x, tile.y)
-    const parts = coverage.flatMap(part => {
-      const overlap = intersection(part, rect)
-      return overlap && intersection(overlap, visible) ? [overlap] : []
-    })
-    if (parts.length === 0) return []
-    const id = tileKey(tile)
-    const key = source.region || source.version
-      ? JSON.stringify([source.region, source.version, source.style, id])
-      : id
-    return [{ key, tile, source, coverage: parts }]
-  })
+  const tiles = new Map<number, CoveredVectorTile>()
+  const n = 2 ** z
+  for (const part of parts) {
+    const bounds = intersection(visible.envelope, part)
+    if (!bounds) continue
+    const endY = Math.min(n, Math.ceil(bounds.maxY * n)), endX = Math.min(n, Math.ceil(bounds.maxX * n))
+    for (let y = Math.max(0, Math.floor(bounds.minY * n)); y < endY; y++) {
+      for (let x = Math.max(0, Math.floor(bounds.minX * n)); x < endX; x++) {
+        const overlap = intersection(tileToWorldRect(z, x, y), part)
+        if (!overlap || !visible.intersects(overlap)) continue
+        const id = x + y * n
+        const entry = tiles.get(id) ?? createTile(source, { z, x, y })
+        entry.coverage.push(overlap)
+        tiles.set(id, entry)
+        if (tiles.size > limit) return [...tiles.values()]
+      }
+    }
+  }
+  return [...tiles.values()]
+}
+
+function createTile(source: VectorTileSource, tile: TileId): CoveredVectorTile {
+  const id = tileKey(tile)
+  const key = source.region || source.version
+    ? JSON.stringify([source.region, source.version, source.style, id])
+    : id
+  return { key, tile, source, coverage: [] }
 }
 
 function sourceBounds(source: VectorTileSource): WorldRect {

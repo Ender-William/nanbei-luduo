@@ -14,7 +14,11 @@ export class TileDecoder {
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
 
-  constructor() {
+  private initialized = false
+  private destroyed = false
+
+  private start(): void {
+    this.initialized = true
     try {
       this.worker = new Worker(
         new URL('../workers/tile-worker.ts', import.meta.url),
@@ -32,7 +36,7 @@ export class TileDecoder {
         if (layers) request.resolve(layers)
         else request.reject(new Error(error || '矢量瓦片解码失败'))
       }
-      this.worker.onerror = () => {
+      this.worker.onerror = this.worker.onmessageerror = () => {
         this.failAll(new Error('矢量瓦片解码 Worker 不可用'))
       }
     } catch {
@@ -41,6 +45,8 @@ export class TileDecoder {
   }
 
   decode(buffer: ArrayBuffer): Promise<VectorTileLayer[]> {
+    if (this.destroyed) return Promise.reject(new Error('矢量瓦片解码已停止'))
+    if (!this.initialized) this.start()
     if (!this.worker) {
       try {
         return Promise.resolve(decodeVectorTile(buffer))
@@ -53,17 +59,26 @@ export class TileDecoder {
     return new Promise<VectorTileLayer[]>((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
       // The scheduler retains this buffer for subsequent visits to the same tile.
-      this.worker?.postMessage({ id, buffer })
+      try {
+        this.worker?.postMessage({ id, buffer })
+      } catch (error) {
+        this.pending.delete(id)
+        reject(error)
+      }
     })
   }
 
   destroy(): void {
-    this.worker?.terminate()
-    this.worker = null
+    if (this.destroyed) return
+    this.destroyed = true
     this.failAll(new Error('矢量瓦片解码已停止'))
   }
 
   private failAll(error: Error): void {
+    if (this.worker) {
+      this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null
+      this.worker.terminate()
+    }
     for (const request of this.pending.values()) request.reject(error)
     this.pending.clear()
     this.worker = null

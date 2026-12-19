@@ -8,6 +8,7 @@
   },
   "scripts": {
     "bench:service": "npm run bench:service --prefix services/map-data",
+    "build:sdk": "npm run build --prefix packages/map-sdk",
     "test:map-data": "npm test --prefix services/map-data",
     "audit:repository": "python tools/audit_repository.py",
     "test:repository": "python tests/test_repository.py && python tests/test_data_boundary.py",
