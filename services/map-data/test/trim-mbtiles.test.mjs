@@ -27,7 +27,16 @@ test('property trimming keeps rendering, retrieval and detail fields', () => {
       address: 'Main 1',
       surface: 'asphalt',
       oneway: 'yes',
-      route_1_name: 'unused',
+      route: 'hiking',
+      network: 'lcn',
+      sac_scale: 'mountain_hiking',
+      bicycle: 'designated',
+      foot: 'yes',
+      access: 'permissive',
+      colour: '#ff0000',
+      operator: 'Metro',
+      station: 'subway',
+      unrelated: 'unused',
     }),
     {
       class: 'restaurant',
@@ -36,6 +45,17 @@ test('property trimming keeps rendering, retrieval and detail fields', () => {
       'name:zh': '甲',
       rank: 2,
       address: 'Main 1',
+      surface: 'asphalt',
+      oneway: 'yes',
+      route: 'hiking',
+      network: 'lcn',
+      sac_scale: 'mountain_hiking',
+      bicycle: 'designated',
+      foot: 'yes',
+      access: 'permissive',
+      colour: '#ff0000',
+      operator: 'Metro',
+      station: 'subway',
     },
   )
 })
@@ -64,12 +84,14 @@ test('trimmed MVT round-trips geometry and only allowed properties', () => {
   })
   const result = trimTileBytes(Buffer.from(raw))
   assert.ok(result.after > 0)
-  assert.equal(result.removed, 2)
+  assert.equal(result.removed, 0)
   const decoded = new VectorTile(new PbfReader(result.data))
   const feature = decoded.layers.poi.feature(0)
   assert.deepEqual({ ...feature.properties }, {
     class: 'restaurant',
     name: 'A',
+      surface: 'asphalt',
+      oneway: 'yes',
   })
   assert.equal(feature.id, 7)
   assert.equal(feature.loadGeometry()[0][0].x, 10)
@@ -142,7 +164,7 @@ test('trimMbtiles trims distinct images behind the standard tiles view', () => {
     const stats = trimMbtiles(input, output)
     assert.equal(stats.tiles, 2)
     assert.equal(stats.storedImages, 1)
-    assert.equal(stats.removed, 1)
+    assert.equal(stats.removed, 0)
 
     const trimmed = new DatabaseSync(output, { readOnly: true })
     const images = trimmed.prepare('SELECT tile_data FROM images').all()
@@ -150,7 +172,7 @@ test('trimMbtiles trims distinct images behind the standard tiles view', () => {
     const decoded = new VectorTile(new PbfReader(images[0].tile_data))
     assert.deepEqual(
       { ...decoded.layers.poi.feature(0).properties },
-      { class: 'restaurant' },
+      { class: 'restaurant', surface: 'asphalt' },
     )
     trimmed.close()
   } finally {

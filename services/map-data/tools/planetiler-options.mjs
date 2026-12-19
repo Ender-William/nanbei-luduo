@@ -11,3 +11,20 @@ export function withPlanetilerBounds(args, bounds) {
   if (!bounds) return [...args]
   return [...args, `--bounds=${bounds}`]
 }
+
+/** 把可选地图能力参数传递给 manifest 提取器。 */
+export function withCapabilityArgs(args, options) {
+  const next = [...args]
+  for (const name of [
+    'style-profiles',
+    'vector-layers',
+    'terrain-format',
+    'terrain-path',
+    'terrain-min-zoom',
+    'terrain-max-zoom',
+  ]) {
+    if (options[name] === undefined || options[name] === null) continue
+    next.push(`--${name}`, String(options[name]))
+  }
+  return next
+}

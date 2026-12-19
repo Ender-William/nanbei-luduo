@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -27,6 +28,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--parent-code", default="")
     parser.add_argument("--version", default="")
     parser.add_argument("--style-profile", default="default-light")
+    parser.add_argument("--style-profiles", default=None)
+    parser.add_argument("--vector-layers", default=None)
+    parser.add_argument("--terrain-format", default=None)
+    parser.add_argument("--terrain-path", default=None)
+    parser.add_argument("--terrain-min-zoom", type=int, default=None)
+    parser.add_argument("--terrain-max-zoom", type=int, default=None)
     parser.add_argument("--style-version", default="")
     parser.add_argument("--attribution", default=(
         "© OpenMapTiles © OpenStreetMap contributors"
@@ -104,6 +111,15 @@ def main() -> int:
             "tile_checksum": digest.hexdigest(),
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
+        manifest.update(build_capabilities(
+            style_profile=args.style_profile,
+            style_profiles=args.style_profiles,
+            vector_layers=args.vector_layers,
+            terrain_format=args.terrain_format,
+            terrain_path=args.terrain_path,
+            terrain_min_zoom=args.terrain_min_zoom,
+            terrain_max_zoom=args.terrain_max_zoom,
+        ))
         (staging / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -126,6 +142,99 @@ def decode_tile(raw: bytes) -> bytes:
     if raw[:2] == b"\x1f\x8b":
         return gzip.decompress(raw)
     return raw
+
+
+def build_capabilities(
+    *,
+    style_profile: str,
+    style_profiles: str | None,
+    vector_layers: str | None,
+    terrain_format: str | None = None,
+    terrain_path: str | None = None,
+    terrain_min_zoom: int | None = None,
+    terrain_max_zoom: int | None = None,
+) -> dict:
+    """构建 manifest 能力字段，供 MVT 包和测试复用。"""
+    profiles = normalize_capability_names(
+        style_profiles,
+        infer_style_profiles(style_profile),
+        "style_profiles",
+    )
+    layers = normalize_capability_names(
+        vector_layers,
+        ["base"],
+        "vector_layers",
+    )
+    terrain = build_terrain_capability(
+        terrain_format,
+        terrain_path,
+        terrain_min_zoom,
+        terrain_max_zoom,
+    )
+    return {
+        "style_profiles": profiles,
+        "vector_layers": layers,
+        "terrain": terrain,
+    }
+
+
+def infer_style_profiles(style_profile: str) -> list[str]:
+    profile = str(style_profile or "").strip().lower()
+    if profile.startswith("vehicle"):
+        return ["vehicle"]
+    if profile.startswith("outdoors"):
+        return ["outdoors"]
+    return ["default", "vehicle", "outdoors"]
+
+
+def normalize_capability_names(
+    raw: str | None,
+    fallback: list[str],
+    field: str,
+) -> list[str]:
+    values = fallback if raw is None else raw.split(",")
+    names: list[str] = []
+    for value in values:
+        name = value.strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name):
+            raise ValueError(f"{field} 含有不合法名称")
+        if name not in names:
+            names.append(name)
+    if not names:
+        raise ValueError(f"{field} 必须是非空数组")
+    return names
+
+
+def build_terrain_capability(
+    terrain_format: str | None,
+    terrain_path: str | None,
+    terrain_min_zoom: int | None,
+    terrain_max_zoom: int | None,
+) -> dict:
+    if terrain_format is None:
+        return {"enabled": False}
+    format_name = terrain_format.strip().lower()
+    expected_extension = "png" if format_name == "dem-rgb" else "dem"
+    canonical_path = re.fullmatch(
+        rf"/v1/packages/[^/]+/terrain/\{{z\}}/\{{x\}}/\{{y\}}\.{expected_extension}",
+        terrain_path or "",
+    )
+    if (
+        format_name not in {"float32", "dem-rgb"}
+        or not terrain_path
+        or canonical_path is None
+        or terrain_min_zoom is None
+        or terrain_max_zoom is None
+        or not 0 <= terrain_min_zoom <= terrain_max_zoom <= 22
+    ):
+        raise ValueError("terrain 字段不合法")
+    return {
+        "enabled": True,
+        "format": format_name,
+        "tile_path": terrain_path,
+        "min_zoom": terrain_min_zoom,
+        "max_zoom": terrain_max_zoom,
+    }
 
 
 def parse_bounds(value: str | None) -> list[float]:

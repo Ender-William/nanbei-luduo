@@ -6,11 +6,14 @@
  * 产物写入运行时数据目录，不进入 Git。
  */
 
-import { existsSync, mkdirSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
-import { withPlanetilerBounds } from './planetiler-options.mjs'
+import {
+  withCapabilityArgs,
+  withPlanetilerBounds,
+} from './planetiler-options.mjs'
 
 const args = parseArgs(process.argv.slice(2))
 for (const required of ['osm', 'out', 'region-code', 'region-name', 'planetiler']) {
@@ -33,6 +36,16 @@ if (!/^-Xmx\d+[mMgG]$/.test(heap)) {
 }
 if (!existsSync(osm)) fail(`OSM 文件不存在：${osm}`)
 if (!existsSync(planetiler)) fail(`Planetiler jar 不存在：${planetiler}`)
+const terrainOptions = [
+  'terrain-format',
+  'terrain-path',
+  'terrain-min-zoom',
+  'terrain-max-zoom',
+]
+const hasTerrainOptions = terrainOptions.some(name => args[name] !== undefined)
+if (hasTerrainOptions !== Boolean(args['terrain-dir'])) {
+  fail('地形能力参数必须与 --terrain-dir 一起提供')
+}
 mkdirSync(work, { recursive: true })
 
 let planetilerArgs = [
@@ -72,7 +85,7 @@ if (args['no-trim'] !== 'true') {
   sourceMbtiles = trimmedMbtiles
 }
 
-const python = process.platform === 'win32' ? 'python' : 'python3'
+const python = process.env.MAP_BUILD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
 if (args['no-addresses'] !== 'true') {
   if (args.addresses) {
     if (!existsSync(addressFile)) fail(`地址文件不存在：${addressFile}`)
@@ -84,7 +97,7 @@ if (args['no-addresses'] !== 'true') {
     ], 'OSM 地址提取失败（请安装 map-data/requirements-build.txt）')
   }
 }
-run(python, [
+const extractArgs = withCapabilityArgs([
   join(import.meta.dirname, 'extract_mbtiles.py'),
   '--mbtiles', sourceMbtiles,
   '--out', out,
@@ -94,7 +107,14 @@ run(python, [
   '--parent-code', args['parent-code'] || '',
   '--version', version,
   '--style-profile', args['style-profile'] || 'default-light',
-], 'MBTiles 转换失败')
+], args)
+run(python, extractArgs, 'MBTiles 转换失败')
+
+if (args['terrain-dir']) {
+  const terrainDir = resolve(args['terrain-dir'])
+  if (!existsSync(terrainDir)) fail('地形目录不存在：' + terrainDir)
+  cpSync(terrainDir, join(out, 'terrain'), { recursive: true })
+}
 
 run(process.execPath, [
   join(import.meta.dirname, 'build-search-index.mjs'),

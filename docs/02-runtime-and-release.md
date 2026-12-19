@@ -4,6 +4,12 @@ covers:
   - tools/preview.mjs
   - tests/browser_component.py
   - packages/map-sdk/scripts/viewport-budget.ts
+  - services/map-data/tools/derive-package.mjs
+  - services/map-data/tools/route-tiles.mjs
+  - services/map-data/tools/overview.mjs
+  - services/map-data/tools/extract_routes.py
+  - services/map-data/tools/build_dem.py
+  - services/map-data/tools/attach-dem.mjs
   - .github/workflows/map.yml
   - packages/map-sdk/src/service/client.ts
   - services/map-data

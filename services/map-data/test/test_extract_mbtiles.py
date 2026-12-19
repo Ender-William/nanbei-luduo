@@ -47,5 +47,62 @@ class RenameRetryTest(unittest.TestCase):
             )
 
 
+class CapabilityManifestTest(unittest.TestCase):
+    def test_build_capabilities_supports_map_modes_without_terrain(self) -> None:
+        capabilities = extract_mbtiles.build_capabilities(
+            style_profile="default-light",
+            style_profiles="default,outdoors,hiking,cycling,subway",
+            vector_layers="base,hiking_routes,cycling_routes,transit",
+        )
+
+        self.assertEqual(
+            capabilities["style_profiles"],
+            ["default", "outdoors", "hiking", "cycling", "subway"],
+        )
+        self.assertEqual(
+            capabilities["vector_layers"],
+            ["base", "hiking_routes", "cycling_routes", "transit"],
+        )
+        self.assertEqual(capabilities["terrain"], {"enabled": False})
+
+    def test_build_capabilities_validates_terrain_contract(self) -> None:
+        capabilities = extract_mbtiles.build_capabilities(
+            style_profile="default-light",
+            style_profiles=None,
+            vector_layers=None,
+            terrain_format="float32",
+            terrain_path="/v1/packages/demo/terrain/{z}/{x}/{y}.dem",
+            terrain_min_zoom=8,
+            terrain_max_zoom=14,
+        )
+
+        self.assertEqual(
+            capabilities["style_profiles"],
+            ["default", "vehicle", "outdoors"],
+        )
+        self.assertEqual(capabilities["vector_layers"], ["base"])
+        self.assertEqual(
+            capabilities["terrain"],
+            {
+                "enabled": True,
+                "format": "float32",
+                "tile_path": "/v1/packages/demo/terrain/{z}/{x}/{y}.dem",
+                "min_zoom": 8,
+                "max_zoom": 14,
+            },
+        )
+
+        with self.assertRaises(ValueError):
+            extract_mbtiles.build_capabilities(
+                style_profile="default-light",
+                style_profiles=None,
+                vector_layers=None,
+                terrain_format="float32",
+                terrain_path=None,
+                terrain_min_zoom=8,
+                terrain_max_zoom=14,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
