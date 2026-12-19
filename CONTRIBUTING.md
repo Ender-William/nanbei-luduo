@@ -20,7 +20,13 @@ uv sync --locked --project services/map-manager
 ## 提交前检查
 
 ```sh
+npm run test:contracts
+npm run test:builder
+npm run test:offline
+npm run test:browser
 npm run test:repository
+npm run test:package
+npm run test:update
 npm run audit:repository
 npm run guard:index
 npm run guard:history

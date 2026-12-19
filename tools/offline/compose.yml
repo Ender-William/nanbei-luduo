@@ -1,0 +1,83 @@
+name: nanbei-luduo
+
+x-entrance: &entrance
+  image: ${MAP_READER_IMAGE:-nanbei-luduo-read:local}
+  pull_policy: never
+  restart: unless-stopped
+  read_only: true
+  networks: [default, entry]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - type: bind
+      source: ./forward.mjs
+      target: /app/forward.mjs
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  read-port:
+    <<: *entrance
+    depends_on: [reader]
+    command: ["node", "forward.mjs", "reader"]
+    ports:
+      - "127.0.0.1:${MAP_READ_PORT:-8081}:8081"
+
+  write-port:
+    <<: *entrance
+    profiles: [management]
+    depends_on: [manager]
+    command: ["node", "forward.mjs", "manager"]
+    environment:
+      MAP_DATA_PORT: "8082"
+    ports:
+      - "127.0.0.1:${MAP_WRITE_PORT:-8082}:8082"
+
+  reader:
+    image: ${MAP_READER_IMAGE:-nanbei-luduo-read:local}
+    pull_policy: never
+    read_only: true
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${MAP_DATA_DIR:-../../.runtime/mapdata}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  manager:
+    image: ${MAP_MANAGER_IMAGE:-nanbei-luduo-manager:local}
+    pull_policy: never
+    profiles: [management]
+    read_only: true
+    restart: unless-stopped
+    environment:
+      MAP_ADMIN_TOKEN_FILE: /run/secrets/map_admin
+      MAP_DATA_URL: http://reader:8081
+      MAP_BUILD_OFFLINE: "1"
+    secrets: [map_admin]
+    volumes:
+      - type: bind
+        source: ${MAP_DATA_DIR:-../../.runtime/mapdata}
+        target: /data
+        bind:
+          create_host_path: false
+      - state:/state
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+secrets:
+  map_admin:
+    file: ${MAP_ADMIN_TOKEN_FILE:-../../.runtime/admin-token}
+volumes:
+  state:
+networks:
+  entry: {}
+  default:
+    internal: true

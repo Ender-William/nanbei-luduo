@@ -1,0 +1,22 @@
+# 只替换数据和字体，容器内的程序保持来自已核验的读取镜像。
+services:
+  reader:
+    environment:
+      MAP_DISPLAY_ROOT: /display
+    volumes:
+      - type: bind
+        source: ${MAP_DISPLAY_ROOT:?Set MAP_DISPLAY_ROOT to prepared display data}
+        target: /display
+        read_only: true
+        bind:
+          create_host_path: false
+  manager:
+    environment:
+      MAP_DISPLAY_ROOT: /display
+    volumes:
+      - type: bind
+        source: ${MAP_DISPLAY_ROOT}
+        target: /display
+        read_only: true
+        bind:
+          create_host_path: false

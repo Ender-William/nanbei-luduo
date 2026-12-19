@@ -17,6 +17,8 @@ covers:
   - tools/offline
   - tests/browser_readme.py
   - tests/theme_layers.py
+  - tests/compose_smoke.py
+  - tests/bundle_compose.py
   - apps/demo
 ---
 
@@ -134,14 +136,34 @@ Compress-Archive -Path .runtime/sample-B/* -DestinationPath .runtime/B.zip
 
 ## 本地验收
 
+`npm run audit:repository` 默认检查 Git 可见的源码，`-- --index` 和 `-- --head` 分别检查暂存区和当前提交。脚本位于 `tools/audit_repository.py`，可在没有本地工作笔记的检出目录直接运行。检查包含文件类型、地图数据标记、部分密钥格式、npm 依赖与锁的根包字段、uv 锁存在性和文档引用。依赖的完整解析仍由 `npm ci` 和 `uv sync --locked` 验证。
+
 ```sh
-npm test --prefix packages/map-sdk
-npm run test:package --prefix packages/map-sdk
-npm test --prefix services/map-data
-uv run --locked --directory services/map-manager python -m unittest discover -s tests
-uv run --locked --project services/map-manager python tests/update_smoke.py
+npm run test:contracts
+npm run test:builder
+npm run test:package
+npm run test:update
+npm run test:offline
 uv run --with playwright python -m playwright install chromium
-uv run --with playwright python tests/browser_smoke.py
+npm run test:browser
+npm run test:repository
+npm run audit:repository
+npm run guard:index
+npm run guard:history
 ```
 
-浏览器验证可通过 CHROME_PATH 选择已安装的 Chromium 浏览器。验收涵盖双区域真实 HTTP 瓦片请求、字体、图标、Worker、图层及查询。跨进程更新验证包含鉴权、真实 SQLite 索引保持打开时换版、无效 ZIP、过期瓦片 409、回滚、HTTP HEAD 检查和带校验和的队列下载。首次本地实包验收使用摩纳哥 PBF，离线生成 246 张 MVT 与 1,374 条索引记录，随后用管理 API 导入 ZIP，并在浏览器检索并定位 Casino。Linux 构建机部署与生产切换仍需在对应环境验收。
+使用 `CHROME_PATH` 可选择本机 Chromium。`test:browser` 以真实浏览器验证双包拖动、无覆盖平铺、字体、WebGL 上下文恢复、桌面与移动布局、搜索竞态和宿主卸载。另在隔离 npm 消费目录执行打包后的 README 示例，临时生成三种路线，按图层检查请求和画面变化。设置 `LUDUO_TEST_MAPS` 和 `LUDUO_TEST_DISPLAY` 为[双包制图示例](04-offline-data.md)生成的绝对路径时，`tests/browser_readme.py` 额外验证摩纳哥地点和倾斜视图高程。正常 CI 使用合成数据。
+
+`test:builder` 在单独的 builder 依赖组中验证路线提取和字体转换。`test:update` 检查 SQLite 索引保持打开时的换版、无效 ZIP、旧版本 409、回滚、HTTP HEAD 和队列下载。`test:offline` 使用程序生成的地图和本地回环服务器，验证独立更新工具、整包与增量更新。`guard:history` 还可添加 `-- origin/dev` 仅扫描当前分支相对该提交新增的历史。
+
+### 已有镜像的部署验证
+
+先按[制图环境](04-offline-data.md)准备本机镜像，默认标签为 `local`。基础测试只用临时合成区域，`--sources` 需要含 `osm/MC.osm.pbf`、参考图层和对应地形的缓存。指定 `--display` 同时检查外置字体及地区目录。直挂测试需要准备机生成的 `--kit` ZIP 及可信整包 SHA-256。
+
+```sh
+npm run test:compose
+npm run test:compose -- --sources .runtime/inputs --display .runtime/build-1/display
+npm run test:bundle -- --archive "$KIT_ZIP" --sha256 "$ZIP_SHA"
+```
+
+这些脚本在独立临时 Compose 项目中检查读取、授权、换版、重启、回退和只读介质入口。生产切换前仍需在目标主机核对权限、资源、端口、数据有效范围和署名。

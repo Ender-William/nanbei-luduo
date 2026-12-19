@@ -10,6 +10,7 @@ covers:
   - services/map-data/tools
   - services/map-data/display.mjs
   - tests/offline_smoke.py
+  - tests/compose_smoke.py
 ---
 
 # 从公开原料制作离线地图

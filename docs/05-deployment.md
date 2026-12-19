@@ -3,7 +3,10 @@ covers:
   - services/map-manager/luduo_sync
   - tools/offline.py
   - tools/offline
+  - tools/publish_tools.py
+  - tests/bundle_compose.py
   - tests/windows_smoke.ps1
+  - tests/compose_smoke.py
   - tests/offline_smoke.py
 ---
 
@@ -19,6 +22,9 @@ covers:
 | 已有读取进程 | 仅地图的快照 | 将 `MAP_DATA_ROOT` 指向当前版本下的 `mapdata` 目录 |
 | 完整只读演示与服务 | `publish --kit` 生成的快照 | Python 3.11+ 用于安装，Node 24.12+ 用于启动。无需 npm 联网 |
 | Windows x64 便携验证 | `windows` 制作的完整 ZIP | 确认摘要，解压后运行 `start.cmd` 或 `api.cmd` |
+| Linux amd64 直挂 ZIP | 容器镜像、Compose 入口和整份套件 ZIP | Docker 与 Compose v2，足够容纳解压内容的内存 |
+| 修改地图或断网重建 | 独立管理镜像或制图镜像、管理令牌及原料快照 | 可写地图卷与状态卷、只读原料卷。只读部署不需要管理服务 |
+
 命令行示例以仓库根目录为起点。仅需同步、安装、核验与回退时，也可把 `python -S tools/offline.py` 换成 `python -S /trusted/luduo.pyz`。先核对工具本身的摘要再运行。套件内的 CLI 不携带制图源码、外部运行环境和原料配置。`--kit` 的制作在源码工作区完成。
 
 ## 1. 检查更新与获取文件
@@ -102,3 +108,70 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .runtime/luduo-win.zip
 ```
 
 接收端核对整份便携 ZIP 的摘要，完整解压到一个新目录。`luduo/start.cmd` 在本机端口启动 Demo，`luduo/api.cmd` 只启动读取 API。按控制台提示访问。启动入口使用同目录下的 Node，无需系统 Node、npm 或 Python。更新时另解压到新的目录，保留此前目录用于回退。便携 ZIP 含运行程序和使用方地图，只保留在授权环境。不要与 `bundle` 产生的通用交换 ZIP 混用。
+
+## 5. Docker 离线部署
+
+### 从准备机导出镜像
+
+先按[制图环境](04-offline-data.md)构建四个同标签镜像。`publish_tools.py` 通过 Docker 的 `image inspect --platform linux/amd64` 和 `image save --platform linux/amd64` 导出 Linux amd64 版本。请使用支持上述选项的 Docker 版本。指定 `--tag` 时仅收取约定的四张镜像与 Compose 入口，指定 `--windows` 时另需便携 ZIP 的独立摘要。可以一次指定两者。每次生成的工具索引只包含此次明确指定的内容。
+
+```sh
+python -S tools/publish_tools.py --cache .runtime/tool-feed --tag local
+python -S tools/offline.py verify --cache .runtime/tool-feed
+python -S tools/offline.py serve --cache .runtime/tool-feed --port 5196
+```
+
+使用上述 `file` 流程和工具仓库自己的索引摘要，分别获取 `tool/luduo-linux-amd64.tar` 和 `tool/luduo-compose.zip`。如果准备机选择了 Windows 便携 ZIP，也能单独下载 `tool/luduo-windows-x64.zip`。工具仓库和含地图的套件属于不同介质。目标机先核对各自的 SHA-256，加载镜像并将 Compose ZIP 解压到一个干净目录。`images.env` 记录实际镜像名，索引中 `images` 的顺序为读取、管理、制图、离线。
+
+```sh
+docker image load --input luduo-linux-amd64.tar
+docker image inspect --platform linux/amd64 --format '{{.Id}}' nanbei-luduo-read:local nanbei-luduo-manager:local nanbei-luduo-builder:local nanbei-luduo-offline:local
+```
+
+### 直接挂载通用 ZIP
+
+以下命令在解压后的 Compose 目录执行，`KIT_ZIP` 为 `bundle` 生成的完整 `--kit` ZIP 的绝对路径。读取进程在内网中校验介质并解压到临时文件系统，校验失败会拒绝启动。设置 `MAP_WORK_SIZE` 时预留解压后所有对象、安装副本和临时空间，默认 1024m。重启会重新从介质安装。大范围数据优先使用预先部署的目录。
+
+```sh
+export MAP_BUNDLE_ZIP="$KIT_ZIP" MAP_BUNDLE_SHA256="$ZIP_SHA"
+docker compose --env-file images.env -f compose.bundle.yml up -d --pull never --wait
+curl -fsS http://127.0.0.1:8081/readyz
+```
+
+### 预先部署的目录
+
+与直挂 ZIP 方式分开使用，避免占用同一个端口。只读模式的 `MAP_DATA_DIR` 可以指向 `active` 返回路径中的 `mapdata`。读取进程需要相应的读取权限。运行于源码目录时 Compose 文件位于 `tools/offline/`，使用默认的 `:local` 标签可省略 `--env-file images.env`。
+
+```sh
+export MAP_DATA_DIR="$active/mapdata"
+docker compose --env-file images.env -f compose.yml up -d --pull never --wait
+```
+
+需要独立显示目录时，另设 `MAP_DISPLAY_ROOT` 为 `prepare_display.py` 输出的绝对路径并叠加 `-f compose.display.yml`。该目录作为整体只读挂载到 `/display`。更新时使用新的目录重新创建实例，避免运行中替换单个字体或目录文件。
+
+### 可选管理和断网制图
+
+准备独立的可写地图目录和管理令牌文件。令牌通过 Compose secret 挂载，管理服务从 `MAP_ADMIN_TOKEN_FILE` 读取。不要把令牌嵌入浏览器代码、镜像、URL 或仓库文件。默认读取和管理入口分别映射到本机 `8081` 和 `8082`，可以通过 `MAP_READ_PORT`、`MAP_WRITE_PORT` 调整。管理进程需要能以 UID 1000 写入地图卷，读取进程只读。数据库和作业记录在独立的 `state` 卷，保留该卷以便重启后恢复。
+
+```sh
+export MAP_DATA_DIR="$WRITABLE_MAPS" MAP_ADMIN_TOKEN_FILE="$PRIVATE_TOKEN_FILE"
+docker compose --env-file images.env -f compose.yml --profile management up -d --pull never --wait
+```
+
+重建时使用配置了只读原料缓存的制图镜像。示例中 `INPUTS_DIR` 是含 `index.json` 和 `objects/` 的本地完整缓存，`DISPLAY_DIR` 是已核对的显示目录。此配置让制图环境和纯管理环境共用管理入口，不启动第二个写进程。准备缓存时应使用联网准备机，离线管理服务不负责拉取互联网数据。
+
+```sh
+export MAP_SOURCE_CACHE="$INPUTS_DIR" MAP_DISPLAY_ROOT="$DISPLAY_DIR"
+docker compose --env-file images.env -f compose.yml -f compose.builder.yml -f compose.display.yml \
+  --profile management up -d --pull never --wait
+```
+
+服务运行在内部网络，只有转发进程同时连接入口网络。代理固定转发到读取或管理服务，默认仅本机可访问。另行提供外部访问时由部署方配置 TLS、权限与流量控制。请避免直接发布开发服务器。
+
+## 6. 验收与排障
+
+- 查看 `/healthz` 和 `/readyz`，并检查 `/v1/catalog` 返回的活动版本、`vector_layers`、`terrain` 与署名。浏览器访问 `/v1/fonts/manifest.json`、`/v1/sprite/default-light.svg`，再按真实覆盖范围检索和移动视口。空目录或无覆盖区域会出现 `No Data`，读取错误另有状态。
+- 对相同地图、不同运行环境的两次更新，核对 `bytes_to_fetch` 只包含变化对象。用错误的整包摘要对隔离测试目录执行 `check-bundle` 应失败且不会切换版本。用两份不同快照验证 `deploy → rollback → rollback`，每次核对 `active` 输出与服务的就绪状态。
+- 更新工具输出中的 `missing`、`different`、`corrupt`、`blocked`、`update`、`untracked` 等状态需要调用方处理。进程返回 0 表示检查运行成功，仍需检查各条目。错误通常为 1，原料检查有不可达项为 2，中断为 130。
+- 对不同系统生成的显示资源，先确认采用相同输入和锁文件，再逐项对照 `display-sources.json` 的 `output_files`，包括许可文本。跨系统传递文件应保留字节，不自行转换换行符。
+- 连续运行 `npm run test:offline`、`npm run test:browser` 可用生成样例验证标准工作流。容器测试与实数据验证的前提见[运行与验收](02-runtime-and-release.md)。

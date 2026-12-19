@@ -1,0 +1,11 @@
+*
+!Dockerfile
+!Dockerfile.offline
+!pyproject.toml
+!uv.lock
+!luduo_manager/
+!luduo_manager/**/*.py
+!luduo_sync/
+!luduo_sync/**/*.py
+**/__pycache__/
+**/*.pyc
