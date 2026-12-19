@@ -1,6 +1,7 @@
 ---
 covers:
   - packages/map-sdk/src/service/client.ts
+  - packages/map-sdk/src/service/response.ts
   - services/map-data/server.mjs
   - services/map-data/http-policy.mjs
   - services/map-data/package-catalog.mjs
@@ -19,6 +20,30 @@ covers:
 # SDK 与服务 API 契约
 
 本文描述南北路多作为组件时的稳定边界。实现以 `packages/map-sdk/src/service/client.ts`、`services/map-data/server.mjs` 和 `services/map-manager/luduo_manager/api/` 为准。
+
+## SDK 服务客户端
+
+```ts
+const client = new MapDataClient('/v1')
+
+const packages = await client.catalog({
+  bbox: [7, 43, 8, 44],
+  zoom: 12,
+})
+const visible = packages.map(p => p.region_name)
+const health = await client.health()
+const ready = await client.ready()
+```
+
+`MapDataClient` 支持旧的第二参数 `fetchImpl` 形式。新形式可以同时配置 `fetchImpl`、`token` 和默认请求头。`mapOptions()` 返回的连接配置可以直接传给 `VectorMap`。目录、manifest、能力、图层、搜索和要素请求接受 `RequestInit`，宿主可以使用 `AbortSignal` 取消请求。
+
+`feature()` 的返回类型 `FeatureQueryResult` 保留服务端的 `region_code`、`package_version`、`style`、源瓦片和查询参数。命中的 `MapDataFeature` 具有 `id`、`layer`、`geometry_type`、`properties` 和 `tile`。属性值为字符串、数字、布尔值或 null。未覆盖位置返回空包信息及 `feature: null`，无需先选择区域。
+
+`search({ q, category, bbox, lon, lat, sort, limit })` 支持按地名、别名、类别和范围查找。中心点的经纬度必须成对传入。`sort: 'distance'` 需要中心点，使用球面距离排序，`distance_km` 保留两位小数。默认返回 10 条，最多 100 条。相同地点来自重叠包时优先保留覆盖区域较小的包，规则与要素查询一致。若范围内所有已声明的索引均损坏或过期，服务返回 `503 MAP_DATA_SEARCH_503`。确实没有匹配项时返回空数组。
+
+要素容差以视图层级的 4096 单位瓦片为参考，服务根据各图层的实际 extent 和超出原生层级的倍数换算。经度 180° 和 −180° 采用同一个西界瓦片。
+
+`search()` 以 `PlaceQueryResult` 返回 `results` 和可选的检索元数据。结果可包含 `region_name`、`aliases`、`layer`、`source_class`、`rank` 和有中心坐标时的 `distance_km`。状态探针的 `MapServiceHealth.checks` 保留每项检查的状态。
 
 ## 只读服务
 
