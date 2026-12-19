@@ -156,6 +156,8 @@ npm run guard:history
 
 `test:builder` 在单独的 builder 依赖组中验证路线提取和字体转换。`test:update` 检查 SQLite 索引保持打开时的换版、无效 ZIP、旧版本 409、回滚、HTTP HEAD 和队列下载。`test:offline` 使用程序生成的地图和本地回环服务器，验证独立更新工具、整包与增量更新。`guard:history` 还可添加 `-- origin/dev` 仅扫描当前分支相对该提交新增的历史。
 
+根目录 [README 图库](../README.md#更多截图)使用本地 Demo 的实景截图。图片仅作界面说明，独立于 npm 工件、离线运行套件和服务镜像。`audit:repository` 按路径和摘要逐张检查，不允许在图片目录存放瓦片或其他数据文件。
+
 ### 已有镜像的部署验证
 
 先按[制图环境](04-offline-data.md)准备本机镜像，默认标签为 `local`。基础测试只用临时合成区域，`--sources` 需要含 `osm/MC.osm.pbf`、参考图层和对应地形的缓存。指定 `--display` 同时检查外置字体及地区目录。直挂测试需要准备机生成的 `--kit` ZIP 及可信整包 SHA-256。

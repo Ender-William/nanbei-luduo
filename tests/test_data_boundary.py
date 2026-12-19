@@ -55,6 +55,20 @@ class DataBoundaryTests(unittest.TestCase):
                 self.call("git", "restore", "--worktree", "--", name)
                 self.call("git", "rm", "--cached", "-q", "--", name)
 
+    def test_readme_screenshot_is_pinned_to_its_reviewed_path_and_bytes(self):
+        name = "docs/screenshots/monaco-beausoleil.png"
+        image = (ROOT / name).read_bytes()
+        self.stage(name, image)
+        self.call(sys.executable, "-S", AUDIT, "--index", "--data-only")
+        self.stage(name, image + b"PK\x03\x04")
+        report = self.call(sys.executable, "-S", AUDIT, "--index", "--data-only", expected=1)
+        self.assertIn(name, report)
+        self.stage(name, image)
+        copy = "docs/screenshots/unreviewed.png"
+        self.stage(copy, image)
+        report = self.call(sys.executable, "-S", AUDIT, "--index", "--data-only", expected=1)
+        self.assertIn(copy, report)
+
     def test_guard_rejects_force_staged_data_and_preserves_unrelated_hooks(self):
         hook = self.root / ".git/hooks/pre-commit"
         hook.parent.mkdir(exist_ok=True)

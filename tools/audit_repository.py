@@ -21,8 +21,14 @@ SOURCE_NAMES = {"LICENSE", "Dockerfile", ".gitignore", ".dockerignore", ".gitatt
 CONFIG_NAMES = {"package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json"}
 CATALOG = "services/map-data/catalog/organic-maps-regions.json"
 FONT_DIR = PurePosixPath("services/map-data/assets")
-# 现有界面字体和名称目录只允许原始版本。更新资源留在仓库外部署。
+# 文档截图、界面字体和名称目录须同时匹配已核验的路径与内容。运行资源在仓库外更新。
 BASELINE = {
+    "docs/screenshots/antibes-cycling.png": "fda8b72f5820210a59d6f6b6a6be59f9ca3d0ab5c5238bd6dd0c3adc970f8e2f",
+    "docs/screenshots/eze-terrain.png": "82ea64f6d8abdab7758156759769eb4f7315014b96f640c33f73e1bc07598139",
+    "docs/screenshots/grasse-coverage.png": "78630d4128933d9f881cab217afb5f23e5f0aaaa825a097ec320c5ff2322fb24",
+    "docs/screenshots/monaco-beausoleil.png": "98e0628341ffb54b16ae865a684035dc02d180fdfa7103bd2b7452c5e5be482f",
+    "docs/screenshots/monaco-search.png": "4c0a9ffadb5f561a73bdfadb91c7b4421d71a3c122dce45a3946cd6729876b82",
+    "docs/screenshots/nice-transit.png": "54520dbcdbc61a45a72da98ce7ed1841906a4cf038023358ce2ed103d2bc8170",
     CATALOG: "c4a9f16526e22cc502122c52966554fb6fc426f58d1bae5c80c594f76aac74e3",
     str(FONT_DIR / "organic-roboto-medium.woff2"): "df4d9f6107c4800603407beaac7b0bd9573387afa74274063cb555c23c1e25b2",
     str(FONT_DIR / "organic-droidsans-fallback.woff2"): "a191665038450997b0a2b98af90408243dbde46485ea0d691d01963c5d4657a0",
@@ -158,7 +164,7 @@ def check_source(name: str, data: bytes) -> str:
         original = data.replace(b"\r\n", b"\n") if name == CATALOG else data
         if hashlib.sha256(original).hexdigest() != BASELINE[name]:
             raise ValueError("packaged resource change, keep local data outside Git")
-        if path.suffix == ".woff2":
+        if path.suffix in {".woff2", ".png"}:
             return ""
     config = path.name in CONFIG_NAMES or name == CATALOG
     if not config and path.suffix not in SOURCE_TYPES and path.name not in SOURCE_NAMES:

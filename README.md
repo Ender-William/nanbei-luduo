@@ -2,6 +2,12 @@
 
 南北路多是一套可嵌入其他项目的离线 OSM 矢量地图组件。浏览器通过 SDK 连接只读 API。地图安装、制图和更新可以由宿主项目单独部署，Demo 只演示公开接口的接入。
 
+[快速开始](#运行无需真实地图的-demo) · [更多截图](#更多截图) · [接入本机数据](#接入本机数据) · [SDK 文档](packages/map-sdk/README.md)
+
+[![南北路多桌面 Demo，户外模式下从摩纳哥港到法国博索莱伊的街道与徒步路线，面板显示视野覆盖两个区域](docs/screenshots/monaco-beausoleil.png)](docs/screenshots/monaco-beausoleil.png)
+
+摩纳哥港与法国博索莱伊（Beausoleil）同屏显示。拖动时，SDK 自动加载相邻地图包。绿色线条标出徒步路线。
+
 **项目不提供数据包。** 仓库和 npm 工件都不分发地图。使用方可以自行选择有授权的公开原料，匿名检查和下载到本地，在断网环境制图、安装、核验和回退。生成数据、离线介质和本地状态均不进 Git。
 
 | 需要的能力 | 入口 |
@@ -23,13 +29,29 @@ npm ci --prefix services/map-data
 npm run dev -- --fixture
 ```
 
-打开[本机 Demo](http://127.0.0.1:5199/)，输入“北京”验证检索。`--fixture` 强制使用代码生成的开发样例并关闭管理入口。此模式验证接入流程，真实路线和地形需要使用方自己的数据。设置 `PORT` 可修改端口。
+打开[本机 Demo](http://127.0.0.1:5199/) 即可测试地图交互和地点检索。`--fixture` 使用代码生成的开发样例并关闭管理入口。要复现截图中的路线和地形，请按[双区域制图示例](docs/04-offline-data.md)准备本机数据。设置 `PORT` 可修改端口。
 
 ## 接入本机数据
 
 运行 `npm run dev` 会重新构建并离线安装当前 SDK。预览优先连接 `MAP_DATA_URL`，否则使用 `MAP_DATA_ROOT`、已有的 `.runtime/mapdata` 或开发样例。显式指定的空目录保持空覆盖。`MAP_DISPLAY_ROOT` 可指向离线生成的地区名称和字体目录。管理服务默认关闭。
 
 地图按位置自动加载，一个视口可以同时包含多份地图，未覆盖处重复显示 `No Data`。SDK 使用包中声明的能力启用主题资源，支持户外、驾车、徒步、骑行、公共交通和带高程的倾斜视图。线路的实际类型和覆盖范围由制图原料决定。[双区域演练](docs/04-offline-data.md)说明如何自行生成摩纳哥与法国沿海的同源数据。
+
+## 更多截图
+
+在摩纳哥搜索海洋博物馆，选中结果后，地图会定位并高亮该地点。向西拖到法国格拉斯附近，超出本地数据覆盖范围的部分会平铺 `No Data`。点击截图可查看原图。
+
+| 摩纳哥 · 离线检索 | 格拉斯 · 覆盖边缘 |
+| :---: | :---: |
+| [![选中摩纳哥海洋博物馆后，地图定位到蓝色标记，结果卡片显示距离和地点类型](docs/screenshots/monaco-search.png)](docs/screenshots/monaco-search.png) | [![格拉斯西侧的空白区域平铺 No Data，右侧仍显示已覆盖的街道和地点](docs/screenshots/grasse-coverage.png)](docs/screenshots/grasse-coverage.png) |
+
+### 手机视图
+
+| 埃兹<br>山地徒步 | 尼斯<br>公共交通 | 昂蒂布<br>沿海骑行 |
+| :---: | :---: | :---: |
+| [![埃兹山村与海岸之间的徒步路线，开启 3D 地形后可见山坡起伏](docs/screenshots/eze-terrain.png)](docs/screenshots/eze-terrain.png) | [![尼斯市区夜间配色，红蓝公共交通线路横穿街区](docs/screenshots/nice-transit.png)](docs/screenshots/nice-transit.png) | [![昂蒂布港口与老城，蓝色骑行路线沿海岸延伸](docs/screenshots/antibes-cycling.png)](docs/screenshots/antibes-cycling.png) |
+
+截图来自本地 [Demo](apps/demo/README.md)，仅展示摩纳哥和法国蔚蓝海岸。地图数据 © [OpenStreetMap 贡献者](https://www.openstreetmap.org/copyright)，矢量瓦片 © [OpenMapTiles](https://openmaptiles.org/)。高程来自 [Mapzen Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md)，完整署名见[原料与制图](docs/04-offline-data.md)。
 
 ## 作为依赖使用
 
