@@ -16,6 +16,7 @@ covers:
   - packages/map-sdk/src/core/terrain-field.ts
   - packages/map-sdk/src/text/map-fonts.ts
   - services/map-data/display.mjs
+  - services/map-manager/luduo_manager/mapdata/source_jobs.py
   - services/map-manager/luduo_manager/mapdata/osm_builder.py
   - services/map-manager/luduo_sync
   - services/map-manager/luduo_manager/api
@@ -107,6 +108,27 @@ const ready = await client.ready()
 
 管理服务必须与读取服务使用同一个地图根目录。读取服务挂载只读视图，管理服务拥有写权限。管理服务完成包切换后，宿主调用 `VectorMap.refreshCatalog()` 重新发现当前视口覆盖。
 
+### 原料更新作业
+
+前缀为 `/manage/map/sources`。管理员应先指定本地 `MAP_SOURCE_PLAN` 和 `MAP_SOURCE_CACHE`。更新请求只允许选择计划中已定义的文件，不能从浏览器提交下载地址。鉴权只用于本地管理服务，不会随原料下载发送给上游。
+
+| 方法与后缀 | 返回与行为 |
+| --- | --- |
+| `GET` 根路径 | `configured`、`running` 和最近 20 条任务摘要 `jobs` |
+| `GET /plan` | `paths` 字符串数组，只列逻辑路径，不访问上游 |
+| `POST /check` | 检查原料和上游版本，返回 202 与任务记录 |
+| `POST /download` | 下载并核验对象，成功后原子切换缓存索引 |
+| `POST /verify` | 离线校验当前索引和对象，无需远程计划 |
+| `POST /impact` | 离线比较地图与显示资源实际使用的输入，显示资源同时列出已记录的输出摘要校验 |
+| `GET /{id}` | 任务详情，完成后查看 `items` 或 `sha256`，失败时查看 `error` |
+| `POST /{id}/cancel` | 仅检查和下载在写入索引前可请求取消，确认受理返回 202，不能取消时返回 409 |
+
+四种作业都可用空请求体提交。仅 `check` 和 `download` 还可接受 `application/json` 对象，例如 `{"select":["osm/","terrain/","catalog/countries.json"]}`。最多 256 条，正文上限 64 KiB。目录前缀必须以斜线结尾，空数组和计划外的路径会被拒绝。分项更新保留未选条目，全量下载按整个计划重建索引。`verify`、`impact` 和 `cancel` 均使用空请求体。管理接口不接受查询串指定来源。
+
+一次只运行一个原料作业。`status` 可为 `queued`、`running`、`completed`、`canceled` 或 `failed`。下载时可读取 `current`、`current_bytes`、`current_size`、`completed` 和 `total`。收到 `cancel_requested` 后等待终态，已经进入 `committing` 时拒绝取消。进程重启会将未完成作业标记为失败，再次提交可复用已校验内容及有效断点。原料检查出现不可达来源时任务失败，但 `items` 仍列出各项结果。
+
+`POST /manage/map/vector-package-builds` 接受 `offline: true`，或由服务端 `MAP_BUILD_OFFLINE=1` 强制使用本地原料。此模式不能同时指定 `osm_url` 或 `source_root`。通过 `source_index_sha256` 锁定输入快照，`source_code` 选择共用 PBF，`bounds` 使用逗号分隔的西、南、东、北，`compact_overviews` 选择概览优化。生成高程时传入 `terrain_attribution` 和边界，可选 `terrain_floor` 以米设置高程下限。缺少必需原料时任务失败，不回退到公网。详见[原料计划与检查](04-offline-data.md)。
+
 ## 错误码与诊断
 
 只读服务错误响应统一为 `{ "error": { "code": "...", "message": "..." } }`，响应同时带有 `X-Correlation-ID`。常用错误码如下。
@@ -125,6 +147,8 @@ const ready = await client.ready()
 | `MAP_DATA_500` | 500 | 服务内部错误 | 记录关联 ID 并按宿主策略重试 |
 
 管理服务使用 `AUTH_REQUIRED`、`MAP_3301`、`MAP_3302`、`MAP_3303`、`MAP_3307`、`MAP_3309`、`MAP_3311` 和 `MAP_3312` 表示鉴权、参数、包状态、依赖、体积、更新检查和回滚结果。管理任务的 `details` 只描述可操作原因，不返回本地绝对路径或令牌。
+
+原料管理请求参数错误返回 `MAP_SOURCE_INPUT`，计划或配置问题返回 `MAP_SOURCE_CONFIG`，两者均为 400。不存在的任务返回 404 `MAP_SOURCE_NOT_FOUND`。并发写入或不能取消时返回 409 `MAP_SOURCE_BUSY`。
 
 ## 兼容策略
 

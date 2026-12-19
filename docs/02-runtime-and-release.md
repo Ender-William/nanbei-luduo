@@ -113,6 +113,8 @@ npm start --prefix apps/demo
 | /vector-package-pulls/{id}/pause、resume、retry | POST 暂停、恢复、重试成品包传输；下载分片和任务状态保存在本地 |
 | /vector-package-builds、/vector-package-builds/{id} | POST 提交 PBF 构建，GET 列表或单任务；支持批次及并发设置。PBF 来源与成品 ZIP 模板独立配置 |
 
+管理服务可用 `MAP_SOURCE_PLAN` 绑定原料计划，使用 `MAP_SOURCE_CACHE` 设置缓存。`/manage/map/sources` 提供受保护的异步检查、下载、离线校验、依赖分析及取消，详见[API 契约](03-api-contract.md)。设置 `MAP_BUILD_OFFLINE=1` 后，制图从本地缓存读取。相同输入的离线重建包含地址、路线和可选地形处理。安装已有 ZIP 无需制图环境。参阅[制图工具与原料](04-offline-data.md)以及[断网容器、Windows 与版本切换](05-deployment.md)。
+
 ### 版本交接
 
 平铺旧包保持可读。首次安装可以直接使用区域目录。替换时完整校验暂存包，再把瓦片及索引放入不可变版本目录，通过原子替换区域下的 .active.json 发布。读取请求沿同一份 manifest 解析瓦片和索引。SDK 收到旧版本 409 时自动刷新目录。宿主从管理接口完成更新后可调用 `map.refreshCatalog()`，相机位置保持不变。每次内容变化使用新的 package_version。回滚和恢复所需的旧版本与归档留在磁盘；备份时保留整个地图根目录和管理状态目录。

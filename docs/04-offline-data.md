@@ -6,6 +6,7 @@ covers:
   - tools/prepare_display.py
   - services/map-manager/luduo_sync
   - services/map-manager/luduo_manager/mapdata/display_update.py
+  - services/map-manager/luduo_manager/mapdata/source_jobs.py
   - services/map-data/tools
   - services/map-data/display.mjs
   - tests/offline_smoke.py
@@ -154,6 +155,8 @@ python -S tools/offline.py build-status --cache .runtime/inputs --maps .runtime/
 目录元数据必须成对提供。已知字体可以复用基线 WOFF2，源字体变化时执行离线转换。输出包含地区目录、字体、许可说明及 `display-sources.json`。使用 `MAP_DISPLAY_ROOT` 或 `createMapDataServer({ dataRoot, displayRoot })` 指向整个生成目录。服务在启动时校验清单、8 份输出和目录版本，拒绝不完整的清单、损坏文件、符号链接或目录联接。它只读取固定文件。切换显示目录后重启读取实例，再由宿主调用 `map.refreshCatalog()`。没有外置配置时使用随代码维护的基线字体和名称目录。
 
 `build-status` 从地图 manifest 和显示来源记录中读取 `source_files`，逐个核对实际使用的本地对象。无关目录的版本变化不会让所有地图都重建。`current` 表示记录的依赖相符，`rebuild` 表示输入已更新或显示输出有损坏，`blocked` 表示输入缺失或损坏，`untracked` 表示没有足够的依赖记录。旧版显示记录的 `outputs` 为空时只有输入校验，请重新生成再供外置服务使用。地图本体完整性另用 `verify`、`active` 和读取服务的 `/readyz` 核对。修改制图算法或工具版本后应按运维策略重新生成，输入相同并不能排除算法变化。
+
+管理服务也可在有网络的受信环境中配置 `MAP_SOURCE_PLAN` 与可写的 `MAP_SOURCE_CACHE`，通过[受鉴权接口](03-api-contract.md)读取允许的文件名，检查、下载和取消作业。全离线环境只需挂载已校验的只读缓存，启用 `MAP_BUILD_OFFLINE=1`，执行本地校验、影响分析与构建。CLI 和管理进程不要同时修改同一缓存。
 
 ## 6. 制作本地快照
 

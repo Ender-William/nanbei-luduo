@@ -15,9 +15,11 @@ from .api.map_package_builds import vector_package_builds_bp
 from .api.map_package_lifecycle import vector_package_lifecycle_bp
 from .api.map_package_pulls import vector_package_pulls_bp
 from .api.map_packages import MULTIPART_OVERHEAD_BYTES, vector_packages_bp
+from .api.map_sources import map_sources_bp
 from .db import Base
 from .mapdata.packages import MAX_ARCHIVE_BYTES
 from .mapdata.osm_builder import restore_history
+from .mapdata.source_jobs import SourceJobs
 
 
 _CORRELATION_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
@@ -39,9 +41,13 @@ def create_app(state: Path, packages: Path, token: str) -> Flask:
     engine = create_engine(URL.create("sqlite", database=str(state / "manager.sqlite")))
     Base.metadata.create_all(engine)
     app.extensions["db_engine"] = engine
+    app.extensions["source_jobs"] = SourceJobs(
+        state, os.getenv("MAP_SOURCE_PLAN"), Path(os.getenv("MAP_SOURCE_CACHE") or state / "sources"),
+        maps=packages, display=Path(os.environ["MAP_DISPLAY_ROOT"]) if os.getenv("MAP_DISPLAY_ROOT") else None,
+    )
     app.extensions["db_session_factory"] = sessionmaker(engine, expire_on_commit=False)
     for blueprint in (vector_packages_bp, vector_package_pulls_bp,
-                      vector_package_lifecycle_bp, vector_package_builds_bp):
+                      vector_package_lifecycle_bp, vector_package_builds_bp, map_sources_bp):
         app.register_blueprint(blueprint, url_prefix="/manage")
 
     @app.get("/healthz")
