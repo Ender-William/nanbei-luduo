@@ -1,0 +1,6 @@
+# 与 tools/osm-builder/install.sh 的 Planetiler 版本一致，下载按固定 SHA-256 验证。
+[files]
+"planetiler.jar" = "https://github.com/onthegomap/planetiler/releases/download/v0.10.2/planetiler.jar"
+
+[sha256]
+"planetiler.jar" = "f310bd0413e2e4512b27f4046d418664e8e1d3bf31603c2a70e23de06c167e4d"

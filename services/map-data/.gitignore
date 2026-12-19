@@ -1,0 +1,16 @@
+node_modules/
+__pycache__/
+*.pyc
+*.log
+data/
+packages/
+*.mbtiles
+*.osm.pbf
+*.mwm
+*.pmtiles
+*.mvt
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.zip

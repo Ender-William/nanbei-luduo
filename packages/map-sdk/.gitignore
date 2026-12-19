@@ -1,0 +1,4 @@
+node_modules/
+dist/
+THIRD-PARTY-NOTICES.txt
+*.log

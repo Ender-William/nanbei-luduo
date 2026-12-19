@@ -1,0 +1,24 @@
+services:
+  map-data:
+    build: ./map-data
+    environment:
+      MAP_DATA_ROOT: /data
+    networks:
+      - map_internal
+    volumes:
+      - mapdata:/data:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    cpus: "0.50"
+
+networks:
+  map_internal:
+    internal: true
+volumes:
+  mapdata:

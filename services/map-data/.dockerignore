@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!*.mjs
+!assets/
+!assets/*.woff2
+!assets/*.txt
+!assets/*.md
+!catalog/
+!catalog/organic-maps-regions.json

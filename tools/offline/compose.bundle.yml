@@ -1,0 +1,54 @@
+# 挂载已校验的 --kit ZIP，映射本机只读接口。仅入口代理连接外部网络。
+name: nanbei-luduo-bundle
+services:
+  read-port:
+    image: ${MAP_READER_IMAGE:-nanbei-luduo-read:local}
+    pull_policy: never
+    depends_on:
+      reader:
+        condition: service_healthy
+    command: ["node", "forward.mjs", "reader"]
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [default, entry]
+    volumes:
+      - type: bind
+        source: ./forward.mjs
+        target: /app/forward.mjs
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${MAP_READ_PORT:-8081}:8081"
+
+  reader:
+    image: ${MAP_OFFLINE_IMAGE:-nanbei-luduo-offline:local}
+    pull_policy: never
+    read_only: true
+    restart: "on-failure:3"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      MAP_BUNDLE_SHA256: ${MAP_BUNDLE_SHA256:?Set the trusted ZIP SHA-256}
+    volumes:
+      - type: bind
+        source: ${MAP_BUNDLE_ZIP:?Set the path of the verified kit ZIP}
+        target: /media/luduo.zip
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - "/work:uid=1000,gid=1000,size=${MAP_WORK_SIZE:-1024m}"
+      - /tmp
+    healthcheck:
+      interval: 5s
+      timeout: 4s
+      retries: 3
+      start_period: 120s
+
+networks:
+  entry: {}
+  default:
+    internal: true

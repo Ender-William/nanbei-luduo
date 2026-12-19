@@ -1,0 +1,10 @@
+# 可复制的制图原料清单。下载仅由部署方发起，浏览器不会读取或选择区域。
+groups = ["reference", "catalog", "fonts"]
+
+[osm]
+MC = "https://download.openstreetmap.fr/extracts/europe/monaco-latest.osm.pbf"
+FR_PACA = "https://download.openstreetmap.fr/extracts/europe/france/provence_alpes_cote_d_azur/alpes_maritimes-latest.osm.pbf"
+
+[terrain]
+# 例子仅覆盖摩纳哥和法国滨海阿尔卑斯省的部分范围。
+bounds = [[6.9, 43.48, 8.0, 43.95]]

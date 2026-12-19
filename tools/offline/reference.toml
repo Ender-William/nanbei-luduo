@@ -1,0 +1,2 @@
+# 只同步全球水域、湖中心线与 Natural Earth，适用于已有原始 PBF 的制图机。
+groups = ["reference"]

@@ -1,0 +1,36 @@
+{
+  "name": "nanbei-luduo",
+  "private": true,
+  "description": "Reusable offline OSM map SDK and services",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "scripts": {
+    "dev": "npm run prepare:demo && node tools/preview.mjs",
+    "prepare:demo": "npm run build:sdk && npm ci --prefix apps/demo --install-links --offline --ignore-scripts --no-audit --no-fund",
+    "test:demo": "node --test tests/demo-runtime.test.mjs tests/viewport-budget.test.mjs",
+    "bench:viewport": "npm run bench:viewport --prefix packages/map-sdk",
+    "bench:service": "npm run bench:service --prefix services/map-data",
+    "build:sdk": "npm run build --prefix packages/map-sdk",
+    "test:sdk": "npm run typecheck --prefix packages/map-sdk && npm test --prefix packages/map-sdk",
+    "test:package": "npm run test:package --prefix packages/map-sdk",
+    "test:map-data": "npm test --prefix services/map-data",
+    "test:manager": "uv run --locked --directory services/map-manager python -m unittest discover -s tests",
+    "test:update": "uv run --locked --project services/map-manager python tests/update_smoke.py",
+    "test:offline": "npm run prepare:demo && python tests/offline_smoke.py",
+    "test:compose": "python tests/compose_smoke.py",
+    "test:bundle": "python tests/bundle_compose.py",
+    "test:builder": "uv run --locked --directory services/map-manager --group builder python -m unittest discover -s tests -p test_builder_display.py && uv run --locked --project services/map-manager --group builder python -m unittest discover -s services/map-data/test -p test_extract_routes.py",
+    "offline": "python tools/offline.py",
+    "test:browser": "npm run prepare:demo && npm run test:demo && uv run --with playwright python tests/browser_smoke.py && uv run --with playwright python tests/browser_component.py && uv run --with playwright python tests/browser_runtime.py && uv run --with playwright python tests/browser_demo.py && uv run --with playwright python tests/browser_readme.py",
+    "test:contracts": "npm run test:sdk && npm run test:map-data && npm run test:manager",
+    "audit:repository": "python tools/audit_repository.py",
+    "test:repository": "python tests/test_repository.py && python tests/test_data_boundary.py && python tests/test_publish_tools.py",
+    "guard:install": "python -S tools/install_git_guard.py",
+    "guard:index": "python -S tools/audit_repository.py --index --data-only",
+    "guard:history": "python -S tools/audit_repository.py --history",
+    "start:map-data": "npm start --prefix services/map-data",
+    "start:demo": "npm start --prefix apps/demo"
+  }
+}

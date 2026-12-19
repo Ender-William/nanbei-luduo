@@ -1,0 +1,12 @@
+[project]
+name = "nanbei-luduo-map-manager"
+version = "0.1.0"
+description = "Standalone OSM package installation, update and rollback API"
+requires-python = ">=3.12"
+dependencies = ["Flask>=3.1,<4", "SQLAlchemy>=2.0,<3", "filelock>=3.16,<4", "waitress>=3,<4", "tzdata>=2024.1"]
+
+[dependency-groups]
+builder = ["osmium>=4.3,<5", "fonttools[woff]>=4.60,<5"]
+
+[tool.uv]
+package = false

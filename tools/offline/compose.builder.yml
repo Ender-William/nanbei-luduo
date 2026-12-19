@@ -1,0 +1,29 @@
+# 叠加 compose.yml，在同一个管理进程中启用断网制图。
+services:
+  manager:
+    image: ${MAP_BUILDER_IMAGE:-nanbei-luduo-builder:local}
+    entrypoint: ["python", "-m", "luduo_manager"]
+    command: []
+    environment:
+      MAP_SOURCE_CACHE: /sources
+      MAP_BUILD_CONVERT_WORKERS: "1"
+      MAP_BUILD_DOWNLOAD_WORKERS: "1"
+      PSEUDOS_PLANETILER_HEAP: ${MAP_BUILDER_HEAP:--Xmx1536m}
+    cpus: ${MAP_BUILDER_CPUS:-2}
+    mem_limit: ${MAP_BUILDER_MEMORY:-3g}
+    volumes:
+      - type: bind
+        source: ${MAP_SOURCE_CACHE:?Set MAP_SOURCE_CACHE to the verified source cache}
+        target: /sources
+        read_only: true
+        bind:
+          create_host_path: false
+      - scratch:/opt/map-builder/builds
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8082/readyz', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  scratch:
