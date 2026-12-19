@@ -123,3 +123,9 @@ test('non-road line layers keep a stable one-pixel base width', () => {
   assert.equal(lineWidthForFeature('waterway', {}, 14), 1)
   assert.equal(lineWidthForFeature('railway', {}, 14), 1)
 })
+
+test('thematic route layers receive readable widths', () => {
+  assert.equal(lineWidthForFeature('hiking_routes', {}, 14), 2)
+  assert.equal(lineWidthForFeature('cycling_routes', {}, 14), 2)
+  assert.equal(lineWidthForFeature('transit', {}, 14), 2.5)
+})

@@ -232,6 +232,8 @@ export function styleFeatureColor(
   zoom = 9,
 ): Rgba {
   const palette = PALETTES[profile][theme]
+  const thematicColor = thematicLayerColor(layerName, feature, theme)
+  if (thematicColor) return thematicColor
   const kind = feature.properties.kind
   const areaColor = styleAreaFeatureColor(
     layerName,
@@ -259,6 +261,60 @@ export function styleFeatureColor(
   if (feature.type === 'point') return palette.point
   if (feature.type === 'line') return palette.line
   return palette.fill
+}
+
+function thematicLayerColor(
+  layerName: string,
+  feature: VectorFeature,
+  theme: MapTheme,
+): Rgba | null {
+  if (layerName === 'terrain') return terrainColor(feature, theme)
+  if (layerName === 'transit') {
+    return parseColor(feature.properties.colour ?? feature.properties.color)
+      ?? (theme === 'dark'
+        ? [0.85, 0.45, 1, 0.95]
+        : [0.6, 0.16, 0.72, 0.95])
+  }
+  if (layerName === 'hiking_routes') {
+    return theme === 'dark'
+      ? [0.4, 0.75, 0.45, 0.95]
+      : [0.16, 0.55, 0.22, 0.95]
+  }
+  if (layerName === 'cycling_routes') {
+    return theme === 'dark'
+      ? [0.45, 0.65, 1, 0.95]
+      : [0.16, 0.38, 0.85, 0.95]
+  }
+  return null
+}
+
+function terrainColor(feature: VectorFeature, theme: MapTheme): Rgba {
+  const shade = Math.min(1, Math.max(0, Number(feature.properties.shade) || 0))
+  const low = theme === 'dark'
+    ? [0.08, 0.12, 0.08, 0.96] as const
+    : [0.78, 0.73, 0.55, 0.96] as const
+  const high = theme === 'dark'
+    ? [0.38, 0.55, 0.32, 0.96] as const
+    : [0.24, 0.5, 0.24, 0.96] as const
+  return [
+    low[0] + (high[0] - low[0]) * shade,
+    low[1] + (high[1] - low[1]) * shade,
+    low[2] + (high[2] - low[2]) * shade,
+    low[3] + (high[3] - low[3]) * shade,
+  ]
+}
+
+function parseColor(value: unknown): Rgba | null {
+  const text = String(value || '').trim()
+  const match = /^#([0-9a-f]{6})$/i.exec(text)
+  if (!match) return null
+  const hex = match[1]
+  return [
+    Number.parseInt(hex.slice(0, 2), 16) / 255,
+    Number.parseInt(hex.slice(2, 4), 16) / 255,
+    Number.parseInt(hex.slice(4, 6), 16) / 255,
+    0.95,
+  ]
 }
 
 function styleRoadColor(

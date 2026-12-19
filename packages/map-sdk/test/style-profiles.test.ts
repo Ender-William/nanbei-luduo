@@ -122,6 +122,47 @@ test('outdoors profile keeps reference basemap colors and changes accents', () =
   )
 })
 
+test('thematic route layers use dedicated colors and transit line metadata', () => {
+  const hiking = styleFeatureColor(
+    'hiking_routes',
+    { ...FEATURE, properties: { route: 'hiking' } },
+    'default',
+    'light',
+  )
+  const cycling = styleFeatureColor(
+    'cycling_routes',
+    { ...FEATURE, properties: { route: 'bicycle' } },
+    'default',
+    'light',
+  )
+  const transit = styleFeatureColor(
+    'transit',
+    { ...FEATURE, properties: { route: 'subway', colour: '#ff0000' } },
+    'default',
+    'light',
+  )
+
+  assert.notDeepEqual(hiking, cycling)
+  assert.deepEqual(transit, [1, 0, 0, 0.95])
+})
+
+test('terrain polygons use elevation shade instead of the default fill', () => {
+  const low = styleFeatureColor(
+    'terrain',
+    { ...FEATURE, type: 'polygon', properties: { shade: 0 } },
+    'default',
+    'light',
+  )
+  const high = styleFeatureColor(
+    'terrain',
+    { ...FEATURE, type: 'polygon', properties: { shade: 1 } },
+    'default',
+    'light',
+  )
+
+  assert.notDeepEqual(low, high)
+})
+
 test('invalid style profile falls back to default', () => {
   assert.equal(normalizeStyleProfile('unknown'), 'default')
   const profiles: MapStyleProfile[] = ['default', 'vehicle', 'outdoors']

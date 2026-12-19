@@ -23,6 +23,7 @@ const REGION_ADMIN_LEVEL = 4
 const LOCAL_ADMIN_LEVEL = 6
 const BUILDING_MIN_ZOOM = 14
 const BASE_LAYER_DRAW_ORDER = new Map([
+  ['terrain', -1],
   ['landcover', 0],
   ['landuse', 1],
   ['park', 2],

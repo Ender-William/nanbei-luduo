@@ -8,6 +8,11 @@ interface WidthTable {
 }
 
 const DEFAULT_LINE_WIDTH = 1
+const THEMATIC_LINE_WIDTHS: Readonly<Record<string, number>> = {
+  hiking_routes: 2,
+  cycling_routes: 2,
+  transit: 2.5,
+}
 const PATH_SUBCLASSES = new Set([
   'bridleway',
   'cycleway',
@@ -134,6 +139,8 @@ export function lineWidthForFeature(
   properties: LineStyleProperties,
   zoom: number,
 ): number {
+  const thematicWidth = THEMATIC_LINE_WIDTHS[layerName]
+  if (thematicWidth !== undefined) return thematicWidth
   if (layerName !== 'transportation') return DEFAULT_LINE_WIDTH
   const className = resolveRoadClass(properties)
   const table = ROAD_WIDTHS[className]
