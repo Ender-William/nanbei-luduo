@@ -7,24 +7,34 @@ staging 并完成结构与内容校验，再以目录改名切换；校验失败
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
 import shutil
 import sqlite3
+import struct
 import uuid
 import zipfile
 
-from . import revisions
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
+
+from . import revisions
 
 REGION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$")
 STYLE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 TILE_PATTERN = re.compile(r"^tiles/(\d{1,2})/(\d{1,10})/(\d{1,10})\.mvt$")
+TERRAIN_PATTERN = re.compile(
+    r"^terrain/(\d{1,2})/(\d{1,10})/(\d{1,10})\.(dem|png)$"
+)
+CAPABILITY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024 * 1024
 MAX_MEMBERS = 20_000_000
 MAX_ZOOM = 22
+MAX_GRID_SIDE = 1025
 ROOT_FILES = frozenset({"manifest.json", "search.json", "search.sqlite"})
 SEARCH_FORMAT = "sqlite-fts5"
 SEARCH_META_FORMAT = "pseudos-search-fts5"
@@ -71,6 +81,7 @@ def import_zip(
     archive_path: str | Path,
     *,
     expected_region: str | None = None,
+    before_publish: Callable[[], None] | None = None,
 ) -> dict:
     """校验 ZIP → staging → 原子替换；失败保留旧包。"""
     archive = Path(archive_path)
@@ -84,6 +95,8 @@ def import_zip(
         if expected_region and region != expected_region:
             raise VectorPackageError("矢量包区域与请求不一致")
         final = base / region
+        if before_publish is not None:
+            before_publish()
         with revisions.PUBLICATION_LOCK:
             try:
                 active = revisions.publish(staging, final, manifest["package_version"])
@@ -135,12 +148,25 @@ def _extract_and_validate(archive: Path, staging: Path) -> dict:
             raise VectorPackageError("ZIP 文件成员数超过部署上限")
         prefix = _common_prefix(infos)
         _extract_members(bundle, infos, prefix, staging)
-    manifest = _read_manifest(staging, validate_directory_name=False)
+    manifest = validate_directory(staging, validate_directory_name=False)
     _write_manifest(staging, manifest)
-    if not any(staging.rglob("*.mvt")):
-        raise VectorPackageError("矢量包没有 .mvt 瓦片")
-    _validate_search_payload(staging, manifest)
     return manifest
+
+
+def validate_directory(directory: Path, *, validate_directory_name: bool = True) -> dict:
+    """供管理服务和离线分发器共用。只读检查，不改变源目录的文件。"""
+    manifest = _read_manifest(directory, validate_directory_name=validate_directory_name)
+    if not any((directory / "tiles").rglob("*.mvt")):
+        raise VectorPackageError("矢量包没有 .mvt 瓦片")
+    _validate_tile_integrity(directory, manifest)
+    _validate_search_payload(directory, manifest)
+    _validate_terrain_payload(directory, manifest)
+    return manifest
+
+
+def validate_member_name(relative: str) -> None:
+    """按上传协议检查导出文件名和瓦片坐标。"""
+    _validate_member(zipfile.ZipInfo(relative), relative)
 
 
 def _extract_members(
@@ -166,7 +192,7 @@ def _extract_members(
 
 
 def _validate_member(info: zipfile.ZipInfo, relative: str) -> None:
-    """只接受 manifest、索引与坐标合法的 MVT 瓦片。"""
+    """只接受 manifest、索引、MVT 与地形瓦片。"""
     mode = (info.external_attr >> 16) & 0o170000
     if mode == 0o120000:
         raise VectorPackageError("矢量包不允许符号链接")
@@ -175,11 +201,101 @@ def _validate_member(info: zipfile.ZipInfo, relative: str) -> None:
     if relative in ROOT_FILES:
         return
     match = TILE_PATTERN.fullmatch(relative)
-    if match is None:
+    if match is not None:
+        _validate_tile_coordinates(match, relative)
+        return
+    terrain = TERRAIN_PATTERN.fullmatch(relative)
+    if terrain is None:
         raise VectorPackageError(f"不允许的文件路径：{relative}")
-    z, x, y = (int(value) for value in match.groups())
+    _validate_tile_coordinates(terrain, relative)
+
+
+def _validate_tile_coordinates(match, relative: str) -> None:
+    z, x, y = (int(value) for value in match.groups()[:3])
     if z > MAX_ZOOM or x >= 1 << z or y >= 1 << z:
         raise VectorPackageError(f"瓦片坐标不合法：{relative}")
+
+
+def _check_total(manifest: dict, key: str, actual: int) -> None:
+    if key in manifest and (type(manifest[key]) is not int or manifest[key] != actual):
+        raise VectorPackageError(f"manifest {key} 与包内容不一致")
+
+
+def _numeric_entries(folder: Path, extension: str = ""):
+    members = {}
+    for child in folder.iterdir():
+        key = child.name.removesuffix(extension)
+        if (child.is_symlink() or not child.name.endswith(extension) or not key.isdecimal()
+                or len(key) > 10 or key != str(int(key)) or child.is_file() != bool(extension)):
+            raise VectorPackageError("不规范的瓦片路径")
+        members[int(key)] = child
+    return sorted(members.items(), reverse=bool(extension))
+
+
+def _tiles_in_build_order(directory: Path):
+    # 构建器按 MBTiles 的列、行顺序生成摘要，XYZ 的 y 方向相反。
+    for z, level in _numeric_entries(directory / "tiles"):
+        for _, column in _numeric_entries(level):
+            for _, file in _numeric_entries(column, ".mvt"):
+                yield z, file
+
+
+def _validate_tile_integrity(directory: Path, manifest: dict) -> None:
+    if not {"tile_count", "tile_checksum", "total_bytes"}.intersection(manifest):
+        return
+    checksum = hashlib.sha256()
+    count, total = 0, 0
+    for zoom, tile in _tiles_in_build_order(directory):
+        if not manifest["min_zoom"] <= zoom <= manifest["max_zoom"]:
+            raise VectorPackageError("瓦片层级超出 manifest 范围")
+        count += 1
+        total += tile.stat().st_size
+        if "tile_checksum" in manifest:
+            with tile.open("rb") as file:
+                for block in iter(lambda: file.read(256 * 1024), b""):
+                    checksum.update(block)
+    _check_total(manifest, "tile_count", count)
+    _check_total(manifest, "total_bytes", total)
+    if "tile_checksum" in manifest and checksum.hexdigest() != str(manifest["tile_checksum"]).lower():
+        raise VectorPackageError("manifest tile_checksum 与瓦片 SHA-256 不一致")
+
+
+def _check_grid(path: Path, length: int) -> None:
+    side = math.isqrt(length // 4)
+    if length != side * side * 4 or not 2 <= side <= MAX_GRID_SIDE:
+        raise VectorPackageError("DEM 高程网格大小不合法")
+    if any(not math.isfinite(value) for value, in struct.iter_unpack("<f", path.read_bytes())):
+        raise VectorPackageError("DEM 包含无效高程")
+
+
+def _validate_terrain_payload(directory: Path, manifest: dict) -> None:
+    files = [
+        path for path in (directory / "terrain").rglob("*")
+        if path.is_file()
+    ] if (directory / "terrain").is_dir() else []
+    capability = manifest["terrain"]
+    if not capability["enabled"]:
+        if files:
+            raise VectorPackageError("矢量包包含未声明的地形数据")
+        return
+    extension = ".png" if capability["format"] == "dem-rgb" else ".dem"
+    if not files:
+        raise VectorPackageError("manifest 声明地形数据但包内缺失")
+    _check_total(manifest, "terrain_count", len(files))
+    total = 0
+    for path in files:
+        relative = path.relative_to(directory).as_posix()
+        match = TERRAIN_PATTERN.fullmatch(relative)
+        if match is None or not relative.endswith(extension):
+            raise VectorPackageError("地形瓦片路径或格式不合法")
+        z = int(match.group(1))
+        if z < capability["min_zoom"] or z > capability["max_zoom"]:
+            raise VectorPackageError("地形瓦片层级超出 manifest 范围")
+        length = path.stat().st_size
+        total += length
+        if extension == ".dem" and ("terrain_bytes" in manifest or "terrain_count" in manifest):
+            _check_grid(path, length)
+    _check_total(manifest, "terrain_bytes", total)
 
 
 def _common_prefix(infos: list[zipfile.ZipInfo]) -> str:
@@ -279,6 +395,17 @@ def _normalized_manifest(manifest) -> dict:
         normalized["styles"] = [profile] + [
             name for name in names if name != profile
         ]
+    normalized["style_profiles"] = _normalized_capability_names(
+        manifest.get("style_profiles"),
+        _infer_style_profiles(profile),
+        "manifest style_profiles 不合法",
+    )
+    normalized["vector_layers"] = _normalized_capability_names(
+        manifest.get("vector_layers"),
+        ["base"],
+        "manifest vector_layers 不合法",
+    )
+    normalized["terrain"] = _normalized_terrain(manifest.get("terrain"))
     return normalized
 
 
@@ -302,6 +429,74 @@ def _normalized_style_list(value, message: str) -> list[str]:
     return names
 
 
+def _infer_style_profiles(style_profile: str) -> list[str]:
+    if style_profile.startswith("vehicle"):
+        return ["vehicle"]
+    if style_profile.startswith("outdoors"):
+        return ["outdoors"]
+    return ["default", "vehicle", "outdoors"]
+
+
+def _normalized_capability_names(
+    value,
+    fallback: list[str],
+    message: str,
+) -> list[str]:
+    if value is None:
+        return list(fallback)
+    if not isinstance(value, list) or not value:
+        raise VectorPackageError(message)
+    names: list[str] = []
+    for item in value:
+        name = str(item or "").strip().lower()
+        if not CAPABILITY_PATTERN.fullmatch(name):
+            raise VectorPackageError(message)
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _normalized_terrain(value) -> dict:
+    if value is None or value is False:
+        return {"enabled": False}
+    if not isinstance(value, dict):
+        raise VectorPackageError("manifest terrain 不合法")
+    if not value.get("enabled"):
+        return {"enabled": False}
+    format_name = str(value.get("format") or "").strip().lower()
+    tile_path = str(value.get("tile_path") or "").strip()
+    min_zoom = value.get("min_zoom")
+    max_zoom = value.get("max_zoom")
+    extension = "png" if format_name == "dem-rgb" else "dem"
+    canonical_path = re.fullmatch(
+        rf"/v1/packages/[^/]+/terrain/\{{z\}}/\{{x\}}/\{{y\}}\.{extension}",
+        tile_path,
+    )
+    if (
+        format_name not in {"float32", "dem-rgb"}
+        or canonical_path is None
+        or not _valid_zoom(min_zoom)
+        or not _valid_zoom(max_zoom)
+        or min_zoom > max_zoom
+    ):
+        raise VectorPackageError("manifest terrain 不合法")
+    return {
+        "enabled": True,
+        "format": format_name,
+        "tile_path": tile_path,
+        "min_zoom": min_zoom,
+        "max_zoom": max_zoom,
+    }
+
+
+def _valid_zoom(value) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= MAX_ZOOM
+    )
+
+
 def _validate_manifest(manifest, directory_name: str | None) -> None:
     """校验 map-data 启动时会依赖的关键 manifest 字段。"""
     if not isinstance(manifest, dict):
@@ -320,6 +515,19 @@ def _validate_manifest(manifest, directory_name: str | None) -> None:
     _normalized_style(manifest.get("style_profile"), "manifest 样式不合法")
     if manifest.get("styles") is not None:
         _normalized_style_list(manifest.get("styles"), "manifest styles 不合法")
+    _normalized_capability_names(
+        manifest.get("style_profiles"),
+        ["default", "vehicle", "outdoors"],
+        "manifest style_profiles 不合法",
+    )
+    _normalized_capability_names(
+        manifest.get("vector_layers"),
+        ["base"],
+        "manifest vector_layers 不合法",
+    )
+    terrain = _normalized_terrain(manifest.get("terrain"))
+    if terrain["enabled"] and terrain["tile_path"].split("/")[3] != region:
+        raise VectorPackageError("manifest 地形路径与区域不一致")
     search_format = manifest.get("search_format")
     if search_format not in {None, "", "json", SEARCH_FORMAT}:
         raise VectorPackageError("manifest search_format 不合法")
@@ -485,6 +693,8 @@ def _validate_search_meta(
     package_version = str(manifest.get("package_version") or "")
     if meta.get("package_version") != package_version:
         raise VectorPackageError("search.sqlite 版本与 manifest 不一致")
+    if manifest.get("search_index_version") and meta.get("index_version") != str(manifest["search_index_version"]):
+        raise VectorPackageError("search.sqlite 检索版本与 manifest 不一致")
     try:
         declared = int(meta.get("entry_count", ""))
     except ValueError as error:
@@ -547,6 +757,10 @@ def _validate_search_index(path: Path, manifest: dict) -> None:
     places = parsed.get("places") if isinstance(parsed, dict) else None
     if not isinstance(places, list):
         raise VectorPackageError("search.json 缺少 places 列表")
+    for key, field in (("package_version", "package_version"), ("region_code", "region_code"),
+                       ("index_version", "search_index_version")):
+        if key in parsed and field in manifest and str(parsed[key]) != str(manifest[field]):
+            raise VectorPackageError(f"search.json {key} 与 manifest 不一致")
     _validate_entry_count(manifest, len(places))
 
 
@@ -567,6 +781,11 @@ def _package_row(directory: Path, manifest: dict) -> dict:
         "region_name": manifest.get("region_name") or manifest["region_code"],
         "package_version": manifest.get("package_version") or "unknown",
         "style_profile": manifest.get("style_profile") or "",
+        "style_profiles": manifest.get("style_profiles") or [
+            "default", "vehicle", "outdoors",
+        ],
+        "vector_layers": manifest.get("vector_layers") or ["base"],
+        "terrain": manifest.get("terrain") or {"enabled": False},
         "min_zoom": manifest.get("min_zoom"),
         "max_zoom": manifest.get("max_zoom"),
         "bbox": manifest.get("bbox"),

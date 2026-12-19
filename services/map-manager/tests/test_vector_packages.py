@@ -178,6 +178,38 @@ class VectorPackageTests(unittest.TestCase):
         self.assertTrue((installed / "search.sqlite").is_file())
         self.assertTrue((installed / "search.json").is_file())
 
+    def test_import_zip_keeps_capabilities_and_terrain_tiles(self) -> None:
+        files = self._files()
+        manifest = json.loads(files["manifest.json"])
+        manifest.update({
+            "style_profiles": ["default", "outdoors", "hiking", "cycling", "subway"],
+            "vector_layers": [
+                "base", "hiking_routes", "cycling_routes", "transit",
+            ],
+            "terrain": {
+                "enabled": True,
+                "format": "float32",
+                "tile_path": (
+                    "/v1/packages/PACK-TEST/terrain/"
+                    "{z}/{x}/{y}.dem"
+                ),
+                "min_zoom": 8,
+                "max_zoom": 14,
+            },
+        })
+        files["manifest.json"] = json.dumps(manifest).encode()
+        files["terrain/8/2/1.dem"] = b"terrain"
+
+        row = import_zip(self.root, self._archive(files))
+
+        self.assertEqual(row["style_profiles"], [
+            "default", "outdoors", "hiking", "cycling", "subway",
+        ])
+        self.assertEqual(row["vector_layers"], [
+            "base", "hiking_routes", "cycling_routes", "transit",
+        ])
+        self.assertTrue((self.root / REGION / "terrain/8/2/1.dem").is_file())
+
     def test_corrupt_search_sqlite_keeps_existing_package(self) -> None:
         import_zip(self.root, self._archive(self._files(version="old")))
         broken = self._sqlite_files(

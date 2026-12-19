@@ -17,6 +17,7 @@
     "test:package": "npm run test:package --prefix packages/map-sdk",
     "test:map-data": "npm test --prefix services/map-data",
     "test:manager": "uv run --locked --directory services/map-manager python -m unittest discover -s tests",
+    "test:update": "uv run --locked --project services/map-manager python tests/update_smoke.py",
     "test:browser": "npm run prepare:demo && npm run test:demo && uv run --with playwright python tests/browser_smoke.py && uv run --with playwright python tests/browser_component.py && uv run --with playwright python tests/browser_runtime.py && uv run --with playwright python tests/browser_demo.py && uv run --with playwright python tests/browser_readme.py",
     "test:contracts": "npm run test:sdk && npm run test:map-data && npm run test:manager",
     "audit:repository": "python tools/audit_repository.py",
