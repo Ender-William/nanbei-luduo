@@ -14,6 +14,8 @@ covers:
 
 ## SDK 及其消费方式
 
+性能验收在已运行的读取服务或 Demo 上执行。把 `MAP_DATA_URL` 设为不含 `/v1` 的服务地址，运行 `npm run bench:service` 测试各端点延迟，`npm run bench:viewport` 测试首视口瓦片流量。视口默认 3840×2160、z12、中心 7.42,43.73，可通过 `MAP_VIEWPORT_WIDTH`、`MAP_VIEWPORT_HEIGHT`、`MAP_VIEWPORT_ZOOM`、`MAP_VIEWPORT_CENTER` 修改。探针采用 SDK 的多包规划，合计 gzip 和未压缩 MVT 响应体。默认预算 1 MiB，可用 `MAP_VIEWPORT_BUDGET_BYTES` 调整。空视口无法证明预算达标，测试会返回非零退出码。
+
 SDK 包名为 `nanbei-luduo-map-sdk`，保留迁入时的版本号 0.1.0。开发使用 Node 24.12+。构建生成 dist/index.js、dist/types 和 dist/assets 中的两个 Worker。npm 的 files 白名单、exports 和 prepack 定义发布边界。Worker 位置相对于模块 URL 解析，部署到子路径时保留 dist 目录结构。浏览器需要 WebGL2，使用内容安全策略的宿主需允许加载部署的 Worker、字体、SVG 及图标解码使用的 blob 图像。
 
 `MapDataClient(baseUrl, optionsOrFetch?)` 负责目录、地点搜索、坐标要素详情、包能力和地形瓦片。把 `client.mapOptions()` 传给 `VectorMap`，或直接传 `canvas` 和 `baseUrl`。SDK 自行发现全部已安装数据，按当前视口、缩放层级和包范围请求瓦片。相邻包可以同时显示，重叠时较小覆盖范围优先，源层级不足时可放大显示。未覆盖的部分在画布上重复显示 `No Data`。图案随地图平移，目录确认有覆盖的区域在等待瓦片时保留底色。固定缩放平移时，已排好的文字、道路名称和图标跟随地理位置移动，仍可见的标注保留碰撞位置，新进入布局的符号短暂淡入。`onStatus.coverage` 的值为 `loading`、`covered`、`none`、`error` 或 `overlay`，`visibleTiles` 统计当前视口已载入的瓦片。注入的 fetch 同时用于瓦片、字形清单、字体与图标。token 续期由宿主在请求时处理。宿主还可以使用 `interactive: false`、`setView` 和 `onViewChange` 对接已有相机。独立 Demo 使用 SDK 自身的拖动、缩放和拾取。
@@ -30,6 +32,8 @@ SDK 包名为 `nanbei-luduo-map-sdk`，保留迁入时的版本号 0.1.0。开�
 | 生命周期 | 构造时传入 canvas，调用 whenIdle 等待绘制完成，组件卸载时调用 destroy |
 
 在有组织自己的 npm registry 的环境中，可以直接使用 npm pack 生成的 tarball。推送版号、包名所有权、registry 凭据及公开可见性由发布者管理。仓库的 CI 执行构建、打包和隔离安装；发布由维护者另行操作。
+
+默认流量测试与 SDK 默认图层一致。设置 `MAP_VIEWPORT_LAYERS=hiking,cycling,subway` 可以测量开启所有路线时的传输量。制作路线与小比例尺底图见[地图包构建工具](../services/map-data/tools/README.md)。
 
 ## 读取 API
 

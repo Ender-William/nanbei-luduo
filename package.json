@@ -7,6 +7,7 @@
     "node": ">=24.12.0"
   },
   "scripts": {
+    "bench:viewport": "npm run bench:viewport --prefix packages/map-sdk",
     "bench:service": "npm run bench:service --prefix services/map-data",
     "build:sdk": "npm run build --prefix packages/map-sdk",
     "test:map-data": "npm test --prefix services/map-data",
